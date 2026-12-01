@@ -1,0 +1,867 @@
+import { store } from './store.js';
+import { randomId, seal, open, toB64, fromB64 } from './crypto.js';
+import { Drive } from './drive.js';
+import { runSync, nowIso } from './sync.js';
+import { readReturn, hasToken, token, everSignedIn, signOut, startSignIn, redirectUri } from './auth.js';
+import { recognize } from './recog.js';
+import { render, bbox, hit, measure, fitText } from './ink.js';
+import { CONFIG } from './config.js';
+
+const $ = id => document.getElementById(id);
+const cv = $('cv');
+const ctx = cv.getContext('2d');
+
+const LANGS = [
+  { code: 'my', label: 'အမြ', name: 'Burmese', space: false },
+  { code: 'th', label: 'ไทย', name: 'Thai', space: false },
+  { code: 'zh_CN', label: '中', name: 'Chinese', space: false },
+  { code: 'en', label: 'EN', name: 'English', space: true }
+];
+
+const WIDTHS = [2, 3, 5, 8];
+const PUNCT = ['၊', '။', '.', ',', '?', '!', ':', ';', '“', '”', ' ', '⌫'];
+
+const S = {
+  ents: [],
+  nb: '',
+  sec: '',
+  page: '',
+  doc: null,
+  tool: 'pen',
+  lang: 'my',
+  color: '#1f2937',
+  width: 3,
+  clientId: CONFIG.clientId || '',
+  undo: [],
+  redo: [],
+  pass: '',
+  syncing: false
+};
+
+const view = { zoom: 1, px: 0, py: 0, dpr: 1 };
+let cssW = 0, cssH = 0;
+let live = null;
+let dirtyDraw = true;
+let saveTimer = null;
+let convTimer = null;
+let syncTimer = null;
+let converting = false;
+let lastSize = 0;
+let sugTimer = null;
+
+function toast(text, ms = 2200) {
+  const t = $('toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+function status(text, ms = 2500) {
+  const s = $('status');
+  s.textContent = text;
+  s.classList.add('show');
+  clearTimeout(status.h);
+  if (ms) status.h = setTimeout(() => s.classList.remove('show'), ms);
+}
+
+function redraw() {
+  dirtyDraw = true;
+}
+
+function loop() {
+  if (dirtyDraw && S.doc) {
+    dirtyDraw = false;
+    render(ctx, S.doc, view, cssW, cssH, live, redraw);
+  }
+  requestAnimationFrame(loop);
+}
+
+function resize() {
+  const r = cv.getBoundingClientRect();
+  cssW = r.width;
+  cssH = r.height;
+  view.dpr = Math.min(3, window.devicePixelRatio || 1);
+  cv.width = Math.round(cssW * view.dpr);
+  cv.height = Math.round(cssH * view.dpr);
+  redraw();
+}
+
+function toWorld(x, y) {
+  return { X: (x - view.px) / view.zoom, Y: (y - view.py) / view.zoom };
+}
+
+function newDoc(name) {
+  return { Name: name, Items: [], Zoom: 1, PanX: 0, PanY: 0, Background: null, Grid: true, Snap: true, Sketch: false, Paper: 'Lined', Bookmarks: [], PaperSize: 36, Layout: null };
+}
+
+function kids(parent, type) {
+  return S.ents.filter(e => e.parent === parent && e.type === type).sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+function ent(id) {
+  return S.ents.find(e => e.id === id);
+}
+
+async function loadEnts() {
+  S.ents = await store.entsAll();
+}
+
+async function seed() {
+  const t = nowIso();
+  const nb = { id: randomId(10), type: 'nb', parent: '', name: 'My Notebook', color: '#1D4ED8', group: '', order: 0, level: 0, tags: [], modified: t };
+  const sc = { id: randomId(10), type: 'sec', parent: nb.id, name: 'Notes', color: '#0F766E', group: '', order: 0, level: 0, tags: [], modified: t };
+  const pg = { id: randomId(10), type: 'page', parent: sc.id, name: 'Untitled page', color: '', group: '', order: 0, level: 0, tags: [], modified: t };
+  for (const e of [nb, sc, pg]) await store.entPut(e);
+  await store.docPut(pg.id, newDoc(pg.name));
+}
+
+async function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (!S.doc || !S.page) return;
+  S.doc.Zoom = view.zoom;
+  S.doc.PanX = view.px;
+  S.doc.PanY = view.py;
+  const e = ent(S.page);
+  if (e) {
+    e.modified = nowIso();
+    await store.entPut(e);
+  }
+  await store.docPut(S.page, S.doc);
+  await store.kvSet('cur', { nb: S.nb, sec: S.sec, page: S.page });
+}
+
+function saveSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 600);
+  clearTimeout(syncTimer);
+  if (hasToken()) syncTimer = setTimeout(() => doSync(false), 15000);
+}
+
+function pushUndo() {
+  S.undo.push(JSON.stringify(S.doc.Items));
+  if (S.undo.length > 60) S.undo.shift();
+  S.redo = [];
+}
+
+function undo() {
+  if (!S.undo.length) return;
+  S.redo.push(JSON.stringify(S.doc.Items));
+  S.doc.Items = JSON.parse(S.undo.pop());
+  redraw();
+  saveSoon();
+}
+
+function redo() {
+  if (!S.redo.length) return;
+  S.undo.push(JSON.stringify(S.doc.Items));
+  S.doc.Items = JSON.parse(S.redo.pop());
+  redraw();
+  saveSoon();
+}
+
+async function openPage(id) {
+  await saveNow();
+  const e = ent(id);
+  if (!e) return;
+  const sec = ent(e.parent);
+  const nb = sec ? ent(sec.parent) : null;
+  let doc = await store.docGet(id);
+  if (!doc) { doc = newDoc(e.name); await store.docPut(id, doc); }
+  if (!Array.isArray(doc.Items)) doc.Items = [];
+  S.page = id;
+  S.sec = sec ? sec.id : '';
+  S.nb = nb ? nb.id : '';
+  S.doc = doc;
+  S.undo = [];
+  S.redo = [];
+  view.zoom = doc.Zoom || 1;
+  view.px = doc.PanX || 0;
+  view.py = doc.PanY || 0;
+  if (!doc.Zoom && !doc.PanX && !doc.PanY) { view.zoom = 1; view.px = 8; view.py = 8; }
+  $('title').textContent = e.name;
+  await store.kvSet('cur', { nb: S.nb, sec: S.sec, page: S.page });
+  redraw();
+  buildTree();
+}
+
+function firstPage() {
+  for (const nb of kids('', 'nb'))
+    for (const sc of kids(nb.id, 'sec')) {
+      const p = kids(sc.id, 'page')[0];
+      if (p) return p.id;
+    }
+  return '';
+}
+
+function buildTree() {
+  const root = $('tree');
+  root.textContent = '';
+  const row = (cls, text, actions) => {
+    const d = document.createElement('div');
+    d.className = cls;
+    const t = document.createElement('span');
+    t.className = 't';
+    t.textContent = text;
+    d.appendChild(t);
+    for (const a of actions || []) {
+      const b = document.createElement('button');
+      b.className = 'tree-btn';
+      b.textContent = a.label;
+      b.addEventListener('click', ev => { ev.stopPropagation(); a.run(); });
+      d.appendChild(b);
+    }
+    root.appendChild(d);
+    return d;
+  };
+  for (const nb of kids('', 'nb')) {
+    row('nb', nb.name, [{ label: '+', run: () => addChild(nb, 'sec') }, { label: '⋯', run: () => manage(nb) }]);
+    for (const sc of kids(nb.id, 'sec')) {
+      row('sec', sc.name, [{ label: '+', run: () => addChild(sc, 'page') }, { label: '⋯', run: () => manage(sc) }]);
+      for (const pg of kids(sc.id, 'page')) {
+        const d = row('pg' + (pg.id === S.page ? ' cur' : ''), pg.name, [{ label: '⋯', run: () => manage(pg) }]);
+        d.addEventListener('click', async () => { closeDrawer(); await openPage(pg.id); });
+      }
+    }
+  }
+}
+
+async function addChild(parent, type) {
+  const label = type === 'sec' ? 'Section name' : 'Page name';
+  const name = prompt(label, type === 'sec' ? 'New section' : 'Untitled page');
+  if (!name) return;
+  const t = nowIso();
+  const siblings = kids(parent.id, type);
+  const e = { id: randomId(10), type, parent: parent.id, name: name.trim(), color: type === 'sec' ? '#0F766E' : '', group: '', order: siblings.length ? siblings[siblings.length - 1].order + 1 : 0, level: 0, tags: [], modified: t };
+  await store.entPut(e);
+  if (type === 'page') await store.docPut(e.id, newDoc(e.name));
+  if (type === 'sec') {
+    const p = { id: randomId(10), type: 'page', parent: e.id, name: 'Untitled page', color: '', group: '', order: 0, level: 0, tags: [], modified: t };
+    await store.entPut(p);
+    await store.docPut(p.id, newDoc(p.name));
+  }
+  await loadEnts();
+  if (type === 'page') { closeDrawer(); await openPage(e.id); } else buildTree();
+  saveSoon();
+}
+
+async function addNotebook() {
+  const name = prompt('Notebook name', 'New notebook');
+  if (!name) return;
+  const t = nowIso();
+  const list = kids('', 'nb');
+  const nb = { id: randomId(10), type: 'nb', parent: '', name: name.trim(), color: '#1D4ED8', group: '', order: list.length ? list[list.length - 1].order + 1 : 0, level: 0, tags: [], modified: t };
+  const sc = { id: randomId(10), type: 'sec', parent: nb.id, name: 'Notes', color: '#0F766E', group: '', order: 0, level: 0, tags: [], modified: t };
+  const pg = { id: randomId(10), type: 'page', parent: sc.id, name: 'Untitled page', color: '', group: '', order: 0, level: 0, tags: [], modified: t };
+  for (const e of [nb, sc, pg]) await store.entPut(e);
+  await store.docPut(pg.id, newDoc(pg.name));
+  await loadEnts();
+  closeDrawer();
+  await openPage(pg.id);
+  saveSoon();
+}
+
+async function descendants(e) {
+  const out = [e];
+  for (const c of S.ents.filter(x => x.parent === e.id)) out.push(...(await descendants(c)));
+  return out;
+}
+
+async function manage(e) {
+  const choice = prompt('Type R to rename or D to delete "' + e.name + '"', 'R');
+  if (!choice) return;
+  const c = choice.trim().toLowerCase();
+  if (c === 'r') {
+    const n = prompt('New name', e.name);
+    if (!n) return;
+    e.name = n.trim();
+    e.modified = nowIso();
+    await store.entPut(e);
+    if (e.id === S.page) $('title').textContent = e.name;
+  } else if (c === 'd') {
+    if (!confirm('Delete "' + e.name + '" and everything in it?')) return;
+    const all = await descendants(e);
+    for (const x of all) {
+      await store.entDel(x.id);
+      if (x.type === 'page') await store.docDel(x.id);
+    }
+    await loadEnts();
+    if (!ent(S.page)) {
+      let id = firstPage();
+      if (!id) { await seed(); await loadEnts(); id = firstPage(); }
+      S.page = '';
+      await openPage(id);
+    }
+  } else return;
+  await loadEnts();
+  buildTree();
+  saveSoon();
+}
+
+function openDrawer() { buildTree(); $('drawer').hidden = false; $('shade').hidden = false; }
+function closeDrawer() { $('drawer').hidden = true; if ($('sheet').hidden) $('shade').hidden = true; }
+function openSheet() {
+  $('fClient').value = S.clientId;
+  $('fPass').value = '';
+  $('redir').textContent = 'Redirect URI to register in Google Cloud: ' + redirectUri();
+  updateSyncInfo();
+  $('sheet').hidden = false;
+  $('shade').hidden = false;
+}
+function closeSheet() { $('sheet').hidden = true; if ($('drawer').hidden) $('shade').hidden = true; }
+
+async function updateSyncInfo() {
+  const st = await store.kvGet('sync');
+  const key = await store.kvGet('key');
+  const parts = [];
+  parts.push(hasToken() ? 'Signed in to Google.' : everSignedIn() ? 'Google sign-in expired; Sync will sign in again.' : 'Not signed in.');
+  parts.push(key ? 'Passphrase accepted on this device.' : 'Passphrase not set yet.');
+  if (st && st.last) parts.push('Last sync: ' + new Date(st.last).toLocaleString());
+  $('syncInfo').textContent = parts.join(' ');
+}
+
+function setSyncState(s) {
+  const b = $('bSync');
+  b.classList.toggle('busy', s === 'busy');
+  b.classList.toggle('err', s === 'err');
+}
+
+async function doSync(manual) {
+  if (S.syncing) return;
+  if (!S.clientId) {
+    if (manual) { openSheet(); toast('Enter your Google client ID first'); }
+    return;
+  }
+  if (!hasToken()) {
+    if (manual) {
+      await saveNow();
+      sessionStorage.setItem('inkloom.resume', '1');
+      if (S.pass) sessionStorage.setItem('inkloom.pass', S.pass);
+      startSignIn(S.clientId, false);
+    }
+    return;
+  }
+  S.syncing = true;
+  setSyncState('busy');
+  try {
+    await saveNow();
+    const drive = new Drive(async () => token());
+    const stats = await runSync({ drive, store, pass: S.pass || null });
+    S.pass = '';
+    await loadEnts();
+    let reopen = false;
+    if (!ent(S.page)) reopen = true;
+    else if (stats.changedPages.includes(S.page)) reopen = true;
+    if (reopen) {
+      let id = ent(S.page) ? S.page : firstPage();
+      if (!id) { await seed(); await loadEnts(); id = firstPage(); }
+      S.page = '';
+      await openPage(id);
+    } else buildTree();
+    setSyncState('ok');
+    const bits = [];
+    if (stats.up) bits.push(stats.up + ' sent');
+    if (stats.down) bits.push(stats.down + ' received');
+    if (stats.removed) bits.push(stats.removed + ' removed');
+    if (stats.conflicts) bits.push(stats.conflicts + ' conflict copy');
+    if (manual || bits.length) toast(bits.length ? 'Synced: ' + bits.join(', ') : 'Everything is up to date');
+  } catch (e) {
+    setSyncState('err');
+    if (e.code === 'auth') {
+      if (manual) { sessionStorage.setItem('inkloom.resume', '1'); if (S.pass) sessionStorage.setItem('inkloom.pass', S.pass); startSignIn(S.clientId, false); }
+      else toast('Sign-in expired. Tap the cloud to sign in.');
+    } else if (e.code === 'pass') {
+      openSheet();
+      toast(e.message);
+    } else toast(e.message || 'Sync failed', 4000);
+  } finally {
+    S.syncing = false;
+    updateSyncInfo();
+  }
+}
+
+async function exportBackup() {
+  await saveNow();
+  const ents = await store.entsAll();
+  const docs = {};
+  for (const e of ents) if (e.type === 'page') docs[e.id] = await store.docGet(e.id);
+  const payload = JSON.stringify({ v: 1, ents, docs });
+  const kk = await store.kvGet('key');
+  let text = payload;
+  if (kk) text = JSON.stringify({ enc: true, salt: kk.salt, data: toB64(await seal(kk.key, payload)) });
+  const name = 'inkloom-backup-' + new Date().toISOString().slice(0, 10) + '.inkbackup';
+  const file = new File([text], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+async function importBackup(file) {
+  let j = JSON.parse(await file.text());
+  if (j.enc) {
+    const kk = await store.kvGet('key');
+    if (!kk || kk.salt !== j.salt) throw new Error('Sync once with the same passphrase first, then import');
+    j = JSON.parse(await open(kk.key, fromB64(j.data)));
+  }
+  let n = 0;
+  const have = new Map((await store.entsAll()).map(e => [e.id, e]));
+  for (const e of j.ents || []) {
+    const cur = have.get(e.id);
+    if (cur && (cur.modified || '') >= (e.modified || '')) continue;
+    await store.entPut(e);
+    if (e.type === 'page' && j.docs && j.docs[e.id]) await store.docPut(e.id, j.docs[e.id]);
+    n++;
+  }
+  await loadEnts();
+  const cur = ent(S.page);
+  if (cur && j.docs && j.docs[S.page]) { S.page = ''; await openPage(cur.id); } else buildTree();
+  toast(n + ' item(s) imported');
+}
+
+function bboxOf(items) {
+  let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+  for (const it of items) {
+    const r = bbox(it);
+    a = Math.min(a, r.x); b = Math.min(b, r.y); c = Math.max(c, r.x + r.w); d = Math.max(d, r.y + r.h);
+  }
+  return { x: a, y: b, w: c - a, h: d - b };
+}
+
+function langInfo() {
+  return LANGS.find(l => l.code === S.lang) || LANGS[0];
+}
+
+function findPrev(bb) {
+  let best = null, gapBest = Infinity;
+  for (const t of S.doc.Items) {
+    if (t.Kind !== 'Text' || !t.FromInk) continue;
+    const fs = t.FontSize || 16;
+    const gap = bb.x - (t.X + t.W - 8);
+    if (gap < -0.5 * fs || gap > 1.6 * fs) continue;
+    const dy = Math.abs(bb.y + bb.h / 2 - (t.Y + t.H / 2));
+    if (dy > Math.max(t.H * 0.7, bb.h * 0.7)) continue;
+    if (Math.abs(gap) < gapBest) { gapBest = Math.abs(gap); best = t; }
+  }
+  return best;
+}
+
+function placeText(pens, text) {
+  const bb = bboxOf(pens);
+  const ids = new Set(pens.map(p => p.Id));
+  const prev = findPrev(bb);
+  const li = langInfo();
+  let item;
+  let prefix = '';
+  if (prev) {
+    const fs = prev.FontSize || 16;
+    const gap = bb.x - (prev.X + prev.W - 8);
+    const space = li.space || gap > fs * 0.9;
+    prefix = prev.Text + (space && !/\s$/.test(prev.Text) ? ' ' : '');
+    prev.Text = prefix + text;
+    fitText(prev);
+    item = prev;
+    S.doc.Items = S.doc.Items.filter(i => !ids.has(i.Id));
+  } else {
+    let size = Math.max(14, Math.min(72, bb.h * 0.8));
+    if (lastSize && size / lastSize > 0.5 && size / lastSize < 2) size = lastSize;
+    lastSize = size;
+    item = { Id: randomId(8), Kind: 'Text', X: 0, Y: 0, W: 100, H: 30, Text: text, Fill: 'none', Stroke: pens[0].Stroke || '#1F2937', StrokeWidth: 0, FontSize: size, FromInk: true };
+    fitText(item);
+    item.X = bb.x - 8;
+    item.Y = bb.y + bb.h / 2 - item.H / 2;
+    S.doc.Items = S.doc.Items.filter(i => !ids.has(i.Id));
+    S.doc.Items.push(item);
+  }
+  redraw();
+  saveSoon();
+  return { item, prefix };
+}
+
+function showSuggestions(item, prefix, cands) {
+  const box = $('sug');
+  box.textContent = '';
+  clearTimeout(sugTimer);
+  cands.slice(0, 6).forEach((c, i) => {
+    const b = document.createElement('button');
+    b.textContent = c;
+    if (i === 0) b.className = 'first';
+    b.addEventListener('click', () => {
+      pushUndo();
+      item.Text = prefix + c;
+      fitText(item);
+      redraw();
+      saveSoon();
+      box.textContent = '';
+    });
+    box.appendChild(b);
+  });
+  sugTimer = setTimeout(() => { box.textContent = ''; }, 8000);
+}
+
+async function convertPending() {
+  convTimer = null;
+  if (converting || !S.doc) return;
+  const pens = S.doc.Items.filter(i => i.Kind === 'Pen' && i.Pending);
+  if (!pens.length) return;
+  converting = true;
+  status('Recognizing…', 0);
+  try {
+    const cands = await recognize(pens.map(p => p.Pts), S.lang);
+    const alive = pens.filter(p => S.doc.Items.includes(p));
+    if (!cands.length || !alive.length) {
+      for (const p of alive) p.Pending = false;
+      status('No ' + langInfo().name + ' text recognised — strokes kept');
+    } else {
+      pushUndo();
+      const r = placeText(alive, cands[0]);
+      status('“' + cands[0] + '”');
+      if (cands.length > 1) showSuggestions(r.item, r.prefix, cands);
+    }
+  } catch (e) {
+    status('Recognition unavailable — kept as ink for the desktop app', 4000);
+  } finally {
+    converting = false;
+    saveSoon();
+  }
+}
+
+function armConvert() {
+  clearTimeout(convTimer);
+  convTimer = setTimeout(convertPending, 1300);
+}
+
+function appendPunct(ch) {
+  if (!S.doc) return;
+  let t = null;
+  for (let i = S.doc.Items.length - 1; i >= 0; i--) {
+    const it = S.doc.Items[i];
+    if (it.Kind === 'Text' && it.FromInk) { t = it; break; }
+  }
+  if (!t) { toast('Write something first'); return; }
+  pushUndo();
+  if (ch === '⌫') t.Text = Array.from(t.Text).slice(0, -1).join('');
+  else t.Text += ch;
+  fitText(t);
+  redraw();
+  saveSoon();
+}
+
+const ptrs = new Map();
+let gesture = null;
+let stroke = null;
+let erasing = false;
+let panning = null;
+let moved = 0;
+
+function pt(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+
+function startGesture() {
+  const [a, b] = [...ptrs.values()];
+  gesture = {
+    d: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+    cx: (a.x + b.x) / 2,
+    cy: (a.y + b.y) / 2,
+    zoom: view.zoom,
+    px: view.px,
+    py: view.py
+  };
+}
+
+function updateGesture() {
+  const [a, b] = [...ptrs.values()];
+  const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+  const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+  const z = Math.max(0.25, Math.min(6, gesture.zoom * d / gesture.d));
+  const wx = (gesture.cx - gesture.px) / gesture.zoom;
+  const wy = (gesture.cy - gesture.py) / gesture.zoom;
+  view.zoom = z;
+  view.px = cx - wx * z;
+  view.py = cy - wy * z;
+  redraw();
+}
+
+function eraseAt(x, y) {
+  const w = toWorld(x, y);
+  const r = 12 / view.zoom;
+  const before = S.doc.Items.length;
+  const keep = S.doc.Items.filter(it => !hit(it, w.X, w.Y, r));
+  if (keep.length !== before) {
+    if (!erasing) pushUndo();
+    erasing = true;
+    S.doc.Items = keep;
+    redraw();
+  }
+}
+
+cv.addEventListener('pointerdown', e => {
+  if (!S.doc) return;
+  cv.setPointerCapture(e.pointerId);
+  const p = pt(e);
+  ptrs.set(e.pointerId, p);
+  moved = 0;
+  if (ptrs.size >= 2) {
+    stroke = null;
+    live = null;
+    erasing = false;
+    panning = null;
+    startGesture();
+    redraw();
+    return;
+  }
+  clearTimeout(convTimer);
+  if (S.tool === 'pen') {
+    const w = toWorld(p.x, p.y);
+    const pr = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5;
+    stroke = { pts: [{ X: w.X, Y: w.Y, P: pr }], len: 0 };
+    live = { Kind: 'Pen', Stroke: S.color, StrokeWidth: S.width, Pts: stroke.pts };
+  } else if (S.tool === 'erase') {
+    erasing = false;
+    eraseAt(p.x, p.y);
+  } else if (S.tool === 'hand') {
+    panning = { x: p.x, y: p.y, px: view.px, py: view.py };
+  }
+  redraw();
+});
+
+cv.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const p = pt(e);
+  ptrs.set(e.pointerId, p);
+  if (ptrs.size >= 2 && gesture) { updateGesture(); return; }
+  if (S.tool === 'pen' && stroke) {
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ev of evs.length ? evs : [e]) {
+      const q = pt(ev);
+      const w = toWorld(q.x, q.y);
+      const last = stroke.pts[stroke.pts.length - 1];
+      const d = Math.hypot(w.X - last.X, w.Y - last.Y);
+      if (d * view.zoom < 0.8) continue;
+      stroke.len += d;
+      const pr = ev.pointerType === 'pen' && ev.pressure > 0 ? ev.pressure : 0.5;
+      stroke.pts.push({ X: w.X, Y: w.Y, P: pr });
+    }
+    redraw();
+  } else if (S.tool === 'erase') {
+    eraseAt(p.x, p.y);
+  } else if (S.tool === 'hand' && panning) {
+    moved = Math.max(moved, Math.hypot(p.x - panning.x, p.y - panning.y));
+    view.px = panning.px + (p.x - panning.x);
+    view.py = panning.py + (p.y - panning.y);
+    redraw();
+  }
+});
+
+function finish(e) {
+  const had = ptrs.has(e.pointerId);
+  const p = ptrs.get(e.pointerId);
+  ptrs.delete(e.pointerId);
+  if (!had) return;
+  if (gesture) {
+    if (ptrs.size < 2) gesture = null;
+    if (ptrs.size === 0) { saveSoon(); }
+    return;
+  }
+  if (S.tool === 'pen' && stroke) {
+    const s = stroke;
+    stroke = null;
+    live = null;
+    if (s.pts.length >= 2 && s.len * view.zoom >= 3) {
+      pushUndo();
+      if (s.pts.length < 2) s.pts.push({ X: s.pts[0].X + 0.1, Y: s.pts[0].Y, P: 0.5 });
+      S.doc.Items.push({ Id: randomId(8), Kind: 'Pen', Stroke: S.color, StrokeWidth: S.width, Pts: s.pts, Pending: true, Hw: true });
+      saveSoon();
+      armConvert();
+    }
+    redraw();
+  } else if (S.tool === 'erase') {
+    erasing = false;
+    saveSoon();
+  } else if (S.tool === 'hand') {
+    if (moved < 6 && p) tapHand(p);
+    panning = null;
+    saveSoon();
+  } else if (S.tool === 'text' && p) {
+    addTextAt(p);
+  }
+}
+
+cv.addEventListener('pointerup', finish);
+cv.addEventListener('pointercancel', e => { stroke = null; live = null; ptrs.delete(e.pointerId); gesture = null; redraw(); });
+
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  const p = pt(e);
+  const z = Math.max(0.25, Math.min(6, view.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
+  const w = toWorld(p.x, p.y);
+  view.zoom = z;
+  view.px = p.x - w.X * z;
+  view.py = p.y - w.Y * z;
+  redraw();
+  saveSoon();
+}, { passive: false });
+
+function tapHand(p) {
+  const w = toWorld(p.x, p.y);
+  for (let i = S.doc.Items.length - 1; i >= 0; i--) {
+    const it = S.doc.Items[i];
+    if (it.Kind !== 'Text') continue;
+    if (!hit(it, w.X, w.Y, 4)) continue;
+    const t = prompt('Edit text', it.Text);
+    if (t === null) return;
+    pushUndo();
+    if (t === '') S.doc.Items.splice(i, 1);
+    else { it.Text = t; fitText(it); }
+    redraw();
+    saveSoon();
+    return;
+  }
+}
+
+function addTextAt(p) {
+  const t = prompt('Text', '');
+  if (!t) return;
+  const w = toWorld(p.x, p.y);
+  pushUndo();
+  const item = { Id: randomId(8), Kind: 'Text', X: w.X, Y: w.Y, W: 100, H: 30, Text: t, Fill: 'none', Stroke: S.color, StrokeWidth: 0, FontSize: lastSize || 24 };
+  fitText(item);
+  S.doc.Items.push(item);
+  redraw();
+  saveSoon();
+}
+
+function setTool(t) {
+  S.tool = t;
+  document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+}
+
+function setLang(code) {
+  S.lang = code;
+  $('bLang').textContent = langInfo().label;
+  store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId });
+}
+
+function setColor(c) {
+  S.color = c;
+  $('sw').style.background = c;
+  store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId });
+}
+
+function setWidth(w) {
+  S.width = w;
+  $('bWidth').textContent = String(w);
+  store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId });
+}
+
+function wire() {
+  document.querySelectorAll('[data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
+  $('bLang').addEventListener('click', () => {
+    const i = LANGS.findIndex(l => l.code === S.lang);
+    setLang(LANGS[(i + 1) % LANGS.length].code);
+    toast(langInfo().name);
+  });
+  $('color').addEventListener('input', e => setColor(e.target.value));
+  $('bWidth').addEventListener('click', () => {
+    const i = WIDTHS.indexOf(S.width);
+    setWidth(WIDTHS[(i + 1) % WIDTHS.length]);
+  });
+  $('bUndo').addEventListener('click', undo);
+  $('bRedo').addEventListener('click', redo);
+  $('bConv').addEventListener('click', () => { clearTimeout(convTimer); convertPending(); });
+  $('bMenu').addEventListener('click', openDrawer);
+  $('dClose').addEventListener('click', closeDrawer);
+  $('shade').addEventListener('click', () => { closeDrawer(); closeSheet(); });
+  $('addNb').addEventListener('click', addNotebook);
+  $('bGear').addEventListener('click', openSheet);
+  $('sClose').addEventListener('click', closeSheet);
+  $('bSync').addEventListener('click', () => doSync(true));
+  $('sSave').addEventListener('click', async () => {
+    S.clientId = $('fClient').value.trim();
+    S.pass = $('fPass').value;
+    await store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId });
+    closeSheet();
+    doSync(true);
+  });
+  $('sForget').addEventListener('click', async () => {
+    signOut();
+    await store.kvDel('key');
+    await store.kvDel('sync');
+    S.pass = '';
+    updateSyncInfo();
+    toast('Signed out. Local notes are kept.');
+  });
+  $('sExport').addEventListener('click', () => exportBackup().catch(e => toast(e.message, 4000)));
+  $('sImport').addEventListener('click', () => $('fFile').click());
+  $('fFile').addEventListener('change', async e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try { await importBackup(f); } catch (err) { toast(err.message || 'Import failed', 4000); }
+  });
+  const pb = $('punct');
+  for (const ch of PUNCT) {
+    const b = document.createElement('button');
+    b.textContent = ch === ' ' ? '␣' : ch;
+    b.addEventListener('click', () => appendPunct(ch));
+    pb.appendChild(b);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 250));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
+  window.addEventListener('pagehide', () => { saveNow(); });
+  document.addEventListener('gesturestart', e => e.preventDefault());
+}
+
+async function init() {
+  const back = readReturn();
+  wire();
+  resize();
+  const st = await store.kvGet('settings');
+  if (st) {
+    S.lang = st.lang || S.lang;
+    S.color = st.color || S.color;
+    S.width = st.width || S.width;
+    if (st.clientId) S.clientId = st.clientId;
+  }
+  setLang(S.lang);
+  setColor(S.color);
+  setWidth(S.width);
+  await loadEnts();
+  if (!S.ents.length) { await seed(); await loadEnts(); }
+  const cur = await store.kvGet('cur');
+  let id = cur && ent(cur.page) ? cur.page : firstPage();
+  await openPage(id);
+  requestAnimationFrame(loop);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  const resume = sessionStorage.getItem('inkloom.resume') === '1';
+  S.pass = sessionStorage.getItem('inkloom.pass') || '';
+  sessionStorage.removeItem('inkloom.pass');
+  if (back && back.error) {
+    sessionStorage.removeItem('inkloom.resume');
+    if (back.error === 'interaction_required' || back.error === 'login_required' || back.error === 'consent_required') {
+      if (resume && S.clientId) startSignIn(S.clientId, true);
+      return;
+    }
+    toast('Google sign-in: ' + back.error, 4000);
+    return;
+  }
+  if (back && back.ok && resume) {
+    sessionStorage.removeItem('inkloom.resume');
+    doSync(true);
+    return;
+  }
+  if (hasToken() && S.clientId) doSync(false);
+}
+
+init().catch(e => {
+  document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;background:#fff;color:#b91c1c;padding:16px;z-index:99;white-space:pre-wrap">Inkloom failed to start\n' + String(e && e.stack || e) + '</pre>');
+});

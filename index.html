@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Inkloom">
+<meta name="theme-color" content="#0f766e">
+<title>Inkloom</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar">
+  <button id="bMenu" aria-label="Pages">&#9776;</button>
+  <div id="title">Inkloom</div>
+  <button id="bSync" aria-label="Sync">&#9729;</button>
+  <button id="bGear" aria-label="Settings">&#9881;</button>
+</header>
+<main id="stage">
+  <canvas id="cv"></canvas>
+  <div id="status"></div>
+</main>
+<div id="sug"></div>
+<footer id="tools">
+  <div class="row">
+    <button data-tool="pen" class="on" aria-label="Pen">&#9998;</button>
+    <button data-tool="erase" aria-label="Eraser">&#9003;</button>
+    <button data-tool="hand" aria-label="Move">&#9995;</button>
+    <button data-tool="text" aria-label="Text">T</button>
+    <button id="bLang" aria-label="Language">&#4121;</button>
+    <label id="bColor" aria-label="Colour"><span id="sw"></span><input type="color" id="color" value="#1f2937"></label>
+    <button id="bWidth" aria-label="Pen size">3</button>
+    <button id="bUndo" aria-label="Undo">&#8630;</button>
+    <button id="bRedo" aria-label="Redo">&#8631;</button>
+    <button id="bConv" aria-label="Convert now">&#9889;</button>
+  </div>
+  <div class="row small" id="punct"></div>
+</footer>
+<aside id="drawer" hidden>
+  <div class="dhead"><strong>Pages</strong><button id="dClose" aria-label="Close">&#10005;</button></div>
+  <div id="tree"></div>
+  <div class="dfoot"><button id="addNb">+ Notebook</button></div>
+</aside>
+<div id="shade" hidden></div>
+<section id="sheet" hidden>
+  <div class="dhead"><strong>Sync and settings</strong><button id="sClose" aria-label="Close">&#10005;</button></div>
+  <label>Google OAuth client ID<input id="fClient" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com"></label>
+  <label>Sync passphrase<input id="fPass" type="password" autocomplete="off" placeholder="Same passphrase on every device"></label>
+  <p class="hint" id="redir"></p>
+  <div class="btns">
+    <button id="sSave" class="primary">Save and sync</button>
+    <button id="sForget">Sign out and forget key</button>
+  </div>
+  <div class="btns">
+    <button id="sExport">Export backup</button>
+    <button id="sImport">Import backup</button>
+    <input type="file" id="fFile" accept=".json,.inkbackup,application/json" hidden>
+  </div>
+  <p class="hint" id="syncInfo"></p>
+</section>
+<div id="toast"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
