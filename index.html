@@ -14,15 +14,18 @@
 <link rel="icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="reading">
 <header id="bar">
   <button id="bMenu" aria-label="Pages">&#9776;</button>
   <div id="title">Inkloom</div>
+  <button id="bFind" aria-label="Search">&#128269;</button>
+  <button id="bMode" aria-label="Read or edit">&#9998;</button>
   <button id="bSync" aria-label="Sync">&#9729;</button>
   <button id="bGear" aria-label="Settings">&#9881;</button>
 </header>
 <main id="stage">
   <canvas id="cv"></canvas>
+  <div id="txt"></div>
   <div id="status"></div>
 </main>
 <div id="sug"></div>
@@ -40,6 +43,16 @@
     <button id="bConv" aria-label="Convert now">&#9889;</button>
   </div>
   <div class="row small" id="punct"></div>
+</footer>
+<footer id="reader">
+  <button id="rPrev" aria-label="Previous page">&#8249;</button>
+  <span id="rPos"></span>
+  <button id="rNext" aria-label="Next page">&#8250;</button>
+  <button id="rFit" aria-label="Fit width">&#8660;</button>
+  <button id="rSmall" aria-label="Smaller">A&#8722;</button>
+  <button id="rBig" aria-label="Larger">A+</button>
+  <button id="rView" aria-label="Text view">Aa</button>
+  <button id="rTheme" aria-label="Theme">&#9680;</button>
 </footer>
 <aside id="drawer" hidden>
   <div class="dhead"><strong>Pages</strong><button id="dClose" aria-label="Close">&#10005;</button></div>
@@ -62,6 +75,10 @@
     <input type="file" id="fFile" accept=".json,.inkbackup,application/json" hidden>
   </div>
   <p class="hint" id="syncInfo"></p>
+</section>
+<section id="find" hidden>
+  <div class="dhead"><input id="fq" type="search" placeholder="Search all pages" autocomplete="off" spellcheck="false"><button id="fClose" aria-label="Close">&#10005;</button></div>
+  <div id="fres"></div>
 </section>
 <div id="toast"></div>
 <script type="module" src="js/app.js"></script>

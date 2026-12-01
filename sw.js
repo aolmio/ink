@@ -1,4 +1,4 @@
-const CACHE = 'inkloom-v1';
+const CACHE = 'inkloom-v2';
 const FILES = [
   './',
   'index.html',
@@ -10,6 +10,7 @@ const FILES = [
   'js/crypto.js',
   'js/drive.js',
   'js/ink.js',
+  'js/reader.js',
   'js/recog.js',
   'js/store.js',
   'js/sync.js',

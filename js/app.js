@@ -6,6 +6,7 @@ import { readReturn, hasToken, token, everSignedIn, signOut, startSignIn, redire
 import { recognize } from './recog.js';
 import { render, bbox, hit, measure, fitText } from './ink.js';
 import { CONFIG } from './config.js';
+import { textOf, plainOf, searchIndex, findItems, appendMarked } from './reader.js';
 
 const $ = id => document.getElementById(id);
 const cv = $('cv');
@@ -35,7 +36,16 @@ const S = {
   undo: [],
   redo: [],
   pass: '',
-  syncing: false
+  syncing: false,
+  mode: 'read',
+  theme: 'paper',
+  view: 'ink',
+  textSize: 20,
+  q: '',
+  hl: [],
+  index: null,
+  dirty: false,
+  bb: null
 };
 
 const view = { zoom: 1, px: 0, py: 0, dpr: 1 };
@@ -73,17 +83,20 @@ function loop() {
   if (dirtyDraw && S.doc) {
     dirtyDraw = false;
     render(ctx, S.doc, view, cssW, cssH, live, redraw);
+    drawHighlights();
   }
   requestAnimationFrame(loop);
 }
 
 function resize() {
   const r = cv.getBoundingClientRect();
+  if (r.width === 0 || r.height === 0) return;
   cssW = r.width;
   cssH = r.height;
   view.dpr = Math.min(3, window.devicePixelRatio || 1);
   cv.width = Math.round(cssW * view.dpr);
   cv.height = Math.round(cssH * view.dpr);
+  clampView();
   redraw();
 }
 
@@ -120,6 +133,12 @@ async function saveNow() {
   clearTimeout(saveTimer);
   saveTimer = null;
   if (!S.doc || !S.page) return;
+  if (!S.dirty) {
+    await store.kvSet('cur', { nb: S.nb, sec: S.sec, page: S.page });
+    return;
+  }
+  S.dirty = false;
+  S.index = null;
   S.doc.Zoom = view.zoom;
   S.doc.PanX = view.px;
   S.doc.PanY = view.py;
@@ -133,6 +152,7 @@ async function saveNow() {
 }
 
 function saveSoon() {
+  S.dirty = true;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 600);
   clearTimeout(syncTimer);
@@ -161,8 +181,9 @@ function redo() {
   saveSoon();
 }
 
-async function openPage(id) {
+async function openPage(id, opts) {
   await saveNow();
+  if (!opts || !opts.q) { S.q = ''; S.hl = []; }
   const e = ent(id);
   if (!e) return;
   const sec = ent(e.parent);
@@ -182,8 +203,14 @@ async function openPage(id) {
   if (!doc.Zoom && !doc.PanX && !doc.PanY) { view.zoom = 1; view.px = 8; view.py = 8; }
   $('title').textContent = e.name;
   await store.kvSet('cur', { nb: S.nb, sec: S.sec, page: S.page });
+  S.bb = null;
+  if (S.mode === 'read') fitWidth();
+  if (opts && opts.q) { S.q = opts.q; S.hl = findItems(doc, opts.q); }
+  if (opts && opts.end && S.view !== 'text') scrollEnd();
   redraw();
   buildTree();
+  if (S.view === 'text') renderTextView(opts && opts.end);
+  else if (S.hl.length) focusHit();
 }
 
 function firstPage() {
@@ -220,11 +247,12 @@ function buildTree() {
     for (const sc of kids(nb.id, 'sec')) {
       row('sec', sc.name, [{ label: '+', run: () => addChild(sc, 'page') }, { label: '⋯', run: () => manage(sc) }]);
       for (const pg of kids(sc.id, 'page')) {
-        const d = row('pg' + (pg.id === S.page ? ' cur' : ''), pg.name, [{ label: '⋯', run: () => manage(pg) }]);
+        const d = row('pg' + (pg.id === S.page ? ' cur' : ''), (pg.dev === 'win' ? '\uD83D\uDDA5 ' : pg.dev === 'pwa' ? '\uD83D\uDCF1 ' : '') + pg.name, [{ label: '⋯', run: () => manage(pg) }]);
         d.addEventListener('click', async () => { closeDrawer(); await openPage(pg.id); });
       }
     }
   }
+  updateReader();
 }
 
 async function addChild(parent, type) {
@@ -350,6 +378,7 @@ async function doSync(manual) {
     const stats = await runSync({ drive, store, pass: S.pass || null });
     S.pass = '';
     await loadEnts();
+    S.index = null;
     let reopen = false;
     if (!ent(S.page)) reopen = true;
     else if (stats.changedPages.includes(S.page)) reopen = true;
@@ -587,6 +616,7 @@ function updateGesture() {
   view.zoom = z;
   view.px = cx - wx * z;
   view.py = cy - wy * z;
+  clampView();
   redraw();
 }
 
@@ -605,6 +635,7 @@ function eraseAt(x, y) {
 
 cv.addEventListener('pointerdown', e => {
   if (!S.doc) return;
+  animTok++;
   cv.setPointerCapture(e.pointerId);
   const p = pt(e);
   ptrs.set(e.pointerId, p);
@@ -619,16 +650,16 @@ cv.addEventListener('pointerdown', e => {
     return;
   }
   clearTimeout(convTimer);
-  if (S.tool === 'pen') {
+  if (tool() === 'pen') {
     const w = toWorld(p.x, p.y);
     const pr = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5;
     stroke = { pts: [{ X: w.X, Y: w.Y, P: pr }], len: 0 };
     live = { Kind: 'Pen', Stroke: S.color, StrokeWidth: S.width, Pts: stroke.pts };
-  } else if (S.tool === 'erase') {
+  } else if (tool() === 'erase') {
     erasing = false;
     eraseAt(p.x, p.y);
-  } else if (S.tool === 'hand') {
-    panning = { x: p.x, y: p.y, px: view.px, py: view.py };
+  } else if (tool() === 'hand') {
+    panning = { x: p.x, y: p.y, px: view.px, py: view.py, lx: p.x, ly: p.y, t: performance.now(), vx: 0, vy: 0 };
   }
   redraw();
 });
@@ -638,7 +669,7 @@ cv.addEventListener('pointermove', e => {
   const p = pt(e);
   ptrs.set(e.pointerId, p);
   if (ptrs.size >= 2 && gesture) { updateGesture(); return; }
-  if (S.tool === 'pen' && stroke) {
+  if (tool() === 'pen' && stroke) {
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ev of evs.length ? evs : [e]) {
       const q = pt(ev);
@@ -651,12 +682,20 @@ cv.addEventListener('pointermove', e => {
       stroke.pts.push({ X: w.X, Y: w.Y, P: pr });
     }
     redraw();
-  } else if (S.tool === 'erase') {
+  } else if (tool() === 'erase') {
     eraseAt(p.x, p.y);
-  } else if (S.tool === 'hand' && panning) {
+  } else if (tool() === 'hand' && panning) {
     moved = Math.max(moved, Math.hypot(p.x - panning.x, p.y - panning.y));
+    const now = performance.now();
+    const dt = Math.max(1, now - panning.t);
+    panning.vx = 0.6 * panning.vx + 0.4 * ((p.x - panning.lx) / dt);
+    panning.vy = 0.6 * panning.vy + 0.4 * ((p.y - panning.ly) / dt);
+    panning.lx = p.x;
+    panning.ly = p.y;
+    panning.t = now;
     view.px = panning.px + (p.x - panning.x);
     view.py = panning.py + (p.y - panning.y);
+    clampView();
     redraw();
   }
 });
@@ -668,10 +707,10 @@ function finish(e) {
   if (!had) return;
   if (gesture) {
     if (ptrs.size < 2) gesture = null;
-    if (ptrs.size === 0) { saveSoon(); }
+    if (ptrs.size === 0 && !reading()) saveSoon();
     return;
   }
-  if (S.tool === 'pen' && stroke) {
+  if (tool() === 'pen' && stroke) {
     const s = stroke;
     stroke = null;
     live = null;
@@ -683,14 +722,17 @@ function finish(e) {
       armConvert();
     }
     redraw();
-  } else if (S.tool === 'erase') {
+  } else if (tool() === 'erase') {
     erasing = false;
     saveSoon();
-  } else if (S.tool === 'hand') {
-    if (moved < 6 && p) tapHand(p);
+  } else if (tool() === 'hand') {
+    const pn = panning;
     panning = null;
-    saveSoon();
-  } else if (S.tool === 'text' && p) {
+    if (moved < 6 && p) {
+      if (reading()) readTap(p); else tapHand(p);
+    } else if (reading() && pn && performance.now() - pn.t < 80) fling(pn.vx, pn.vy);
+    if (!reading()) saveSoon();
+  } else if (tool() === 'text' && p) {
     addTextAt(p);
   }
 }
@@ -706,8 +748,9 @@ cv.addEventListener('wheel', e => {
   view.zoom = z;
   view.px = p.x - w.X * z;
   view.py = p.y - w.Y * z;
+  clampView();
   redraw();
-  saveSoon();
+  if (!reading()) saveSoon();
 }, { passive: false });
 
 function tapHand(p) {
@@ -739,6 +782,368 @@ function addTextAt(p) {
   saveSoon();
 }
 
+function reading() {
+  return S.mode === 'read';
+}
+
+function tool() {
+  return reading() ? 'hand' : S.tool;
+}
+
+let animTok = 0;
+let lastTap = { t: 0, x: 0, y: 0 };
+let tapTimer = null;
+let wl = null;
+let findTimer = null;
+
+function contentBox() {
+  if (!S.doc || !S.doc.Items.length) return null;
+  if (!S.bb) S.bb = bboxOf(S.doc.Items);
+  return isFinite(S.bb.w) && isFinite(S.bb.h) ? S.bb : null;
+}
+
+function limits() {
+  const b = contentBox();
+  if (!b) return null;
+  const m = 24, z = view.zoom;
+  return { b, z, xlo: cssW - m - (b.x + b.w) * z, xhi: m - b.x * z, ylo: cssH - m - (b.y + b.h) * z, yhi: m - b.y * z };
+}
+
+function clampView() {
+  if (!reading() || S.view === 'text' || !cssW) return;
+  const l = limits();
+  if (!l) return;
+  if (l.xlo >= l.xhi) view.px = (cssW - l.b.w * l.z) / 2 - l.b.x * l.z;
+  else view.px = Math.min(l.xhi, Math.max(l.xlo, view.px));
+  if (l.ylo >= l.yhi) view.py = l.yhi;
+  else view.py = Math.min(l.yhi, Math.max(l.ylo, view.py));
+}
+
+function fitZoom() {
+  const b = contentBox();
+  return b && b.w > 0 ? Math.max(0.2, Math.min(3, (cssW - 32) / b.w)) : 1;
+}
+
+function fitWidth() {
+  animTok++;
+  const b = contentBox();
+  if (!b || !(b.w > 0)) {
+    view.zoom = 1;
+    view.px = 8;
+    view.py = 8;
+    redraw();
+    return;
+  }
+  view.zoom = fitZoom();
+  view.px = 0;
+  view.py = 24 - b.y * view.zoom;
+  clampView();
+  redraw();
+}
+
+function scrollEnd() {
+  const l = limits();
+  if (!l) return;
+  view.py = l.ylo < l.yhi ? l.ylo : l.yhi;
+  redraw();
+}
+
+function tween(to, ms) {
+  const id = ++animTok;
+  const from = { zoom: view.zoom, px: view.px, py: view.py };
+  const t0 = performance.now();
+  const dur = ms || 220;
+  const pick = (k, f) => (to[k] === undefined ? f : to[k]);
+  const step = t => {
+    if (id !== animTok) return;
+    const k = Math.min(1, (t - t0) / dur);
+    const e = 1 - Math.pow(1 - k, 3);
+    view.zoom = from.zoom + (pick('zoom', from.zoom) - from.zoom) * e;
+    view.px = from.px + (pick('px', from.px) - from.px) * e;
+    view.py = from.py + (pick('py', from.py) - from.py) * e;
+    clampView();
+    redraw();
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function fling(vx, vy) {
+  if (Math.hypot(vx, vy) < 0.3) return;
+  const id = ++animTok;
+  let last = performance.now();
+  const step = t => {
+    if (id !== animTok) return;
+    const dt = Math.min(32, t - last);
+    last = t;
+    view.px += vx * dt;
+    view.py += vy * dt;
+    const f = Math.exp(-dt / 320);
+    vx *= f;
+    vy *= f;
+    clampView();
+    redraw();
+    if (Math.hypot(vx, vy) > 0.03) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function toggleFit(x, y) {
+  const fz = fitZoom();
+  const b = contentBox();
+  if (Math.abs(view.zoom - fz) > 0.06) {
+    tween({ zoom: fz, px: b ? (cssW - b.w * fz) / 2 - b.x * fz : 8, py: b ? 24 - b.y * fz : 8 });
+  } else {
+    const z2 = Math.min(6, fz * 2.2);
+    const w = toWorld(x, y);
+    tween({ zoom: z2, px: x - w.X * z2, py: y - w.Y * z2 });
+  }
+}
+
+function pageList() {
+  const out = [];
+  for (const nb of kids('', 'nb'))
+    for (const sc of kids(nb.id, 'sec'))
+      for (const pg of kids(sc.id, 'page')) out.push(pg.id);
+  return out;
+}
+
+async function goPage(dir, end) {
+  const l = pageList();
+  const j = l.indexOf(S.page) + dir;
+  if (j < 0 || j >= l.length) { toast(dir > 0 ? 'Last page' : 'First page'); return; }
+  await openPage(l[j], { end: !!end });
+}
+
+function pageStep(dir) {
+  if (S.view === 'text') { goPage(dir); return; }
+  const l = limits();
+  if (!l) { goPage(dir); return; }
+  const step = cssH * 0.85;
+  if (dir > 0) {
+    if (view.py > l.ylo + 6) tween({ py: Math.max(l.ylo, view.py - step) });
+    else goPage(1);
+  } else {
+    if (view.py < l.yhi - 6) tween({ py: Math.min(l.yhi, view.py + step) });
+    else goPage(-1, true);
+  }
+}
+
+function readTap(p) {
+  const now = performance.now();
+  clearTimeout(tapTimer);
+  if (now - lastTap.t < 300 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 30) {
+    lastTap.t = 0;
+    toggleFit(p.x, p.y);
+    return;
+  }
+  lastTap = { t: now, x: p.x, y: p.y };
+  tapTimer = setTimeout(() => {
+    if (p.x < cssW * 0.22) pageStep(-1);
+    else if (p.x > cssW * 0.78) pageStep(1);
+    else {
+      const on = document.body.classList.toggle('immersive');
+      setTimeout(resize, 30);
+      if (on) status('Tap the middle to show controls', 2500);
+    }
+  }, 300);
+}
+
+function updateReader() {
+  const l = pageList();
+  const i = l.indexOf(S.page);
+  $('rPos').textContent = i >= 0 ? (i + 1) + ' / ' + l.length : '';
+}
+
+function renderTextView(end) {
+  const box = $('txt');
+  box.textContent = '';
+  const col = document.createElement('div');
+  col.className = 'col';
+  const blocks = S.doc ? textOf(S.doc) : [];
+  let first = null;
+  for (const b of blocks) {
+    const p = document.createElement('p');
+    p.className = (b.head ? 'h' + b.head : '') + (b.gap ? ' gap' : '');
+    if (appendMarked(p, b.text, S.q) && !first) first = p;
+    col.appendChild(p);
+  }
+  const note = text => {
+    const p = document.createElement('p');
+    p.className = 'note';
+    p.textContent = text;
+    col.appendChild(p);
+  };
+  const pens = S.doc ? S.doc.Items.filter(i => i.Kind === 'Pen').length : 0;
+  if (!blocks.length) note('No typed text on this page.');
+  if (pens) note('Drawings and unconverted handwriting are only visible in page view (Aa).');
+  box.appendChild(col);
+  box.scrollTop = 0;
+  if (first) first.scrollIntoView({ block: 'center' });
+  else if (end) box.scrollTop = box.scrollHeight;
+}
+
+function setView(v) {
+  S.view = v;
+  $('stage').classList.toggle('textview', v === 'text');
+  $('rView').classList.toggle('on', v === 'text');
+  if (v === 'text') renderTextView();
+  else requestAnimationFrame(() => { resize(); clampView(); redraw(); });
+  saveSettings();
+}
+
+const THEMES = ['paper', 'sepia', 'dark'];
+
+function applyTheme() {
+  $('stage').dataset.theme = S.theme;
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.content = S.theme === 'dark' ? '#0b0f14' : '#0f766e';
+}
+
+function cycleTheme() {
+  S.theme = THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length];
+  applyTheme();
+  toast(S.theme === 'paper' ? 'Paper' : S.theme === 'sepia' ? 'Sepia' : 'Dark');
+  saveSettings();
+}
+
+function bump(dir) {
+  if (S.view === 'text') {
+    S.textSize = Math.max(14, Math.min(40, S.textSize + dir * 2));
+    $('txt').style.setProperty('--ts', S.textSize + 'px');
+    saveSettings();
+    return;
+  }
+  const z = Math.max(0.2, Math.min(6, view.zoom * (dir > 0 ? 1.25 : 0.8)));
+  const cx = cssW / 2, cy = cssH / 2;
+  const w = toWorld(cx, cy);
+  tween({ zoom: z, px: cx - w.X * z, py: cy - w.Y * z }, 180);
+}
+
+function applyMode() {
+  document.body.classList.toggle('reading', S.mode === 'read');
+  document.body.classList.remove('immersive');
+  $('bMode').textContent = S.mode === 'read' ? '✎' : '📖';
+  $('bMode').setAttribute('aria-label', S.mode === 'read' ? 'Switch to editing' : 'Switch to reading');
+  if (S.mode === 'edit' && S.view === 'text') {
+    S.view = 'ink';
+    $('stage').classList.remove('textview');
+    $('rView').classList.remove('on');
+  }
+}
+
+async function setMode(m) {
+  await saveNow();
+  S.mode = m;
+  applyMode();
+  S.bb = null;
+  requestAnimationFrame(() => {
+    resize();
+    if (m === 'read') fitWidth();
+    redraw();
+  });
+  keepAwake(m === 'read');
+  saveSettings();
+}
+
+async function keepAwake(on) {
+  try {
+    if (!on) {
+      if (wl) { await wl.release(); wl = null; }
+      return;
+    }
+    if ('wakeLock' in navigator && !wl) {
+      wl = await navigator.wakeLock.request('screen');
+      wl.addEventListener('release', () => { wl = null; });
+    }
+  } catch (e) { wl = null; }
+}
+
+function drawHighlights() {
+  if (!S.hl.length || S.view === 'text') return;
+  ctx.save();
+  ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  ctx.fillStyle = 'rgba(250,204,21,.35)';
+  ctx.strokeStyle = 'rgba(202,138,4,.9)';
+  ctx.lineWidth = 2;
+  for (const it of S.hl) {
+    const x = it.X * view.zoom + view.px, y = it.Y * view.zoom + view.py, w = it.W * view.zoom, h = it.H * view.zoom;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+  }
+  ctx.restore();
+}
+
+function focusHit() {
+  if (!S.hl.length) return;
+  tween({ py: cssH * 0.3 - S.hl[0].Y * view.zoom }, 260);
+}
+
+async function ensureIndex() {
+  if (S.index) return S.index;
+  const idx = [];
+  for (const e of S.ents.filter(x => x.type === 'page')) {
+    const doc = await store.docGet(e.id);
+    const sc = ent(e.parent);
+    const nb = sc ? ent(sc.parent) : null;
+    idx.push({ id: e.id, title: e.name || '', path: (nb ? nb.name : '') + ' › ' + (sc ? sc.name : ''), text: doc ? plainOf(doc) : '' });
+  }
+  S.index = idx;
+  return idx;
+}
+
+function openFind() {
+  $('find').hidden = false;
+  $('shade').hidden = false;
+  $('fq').value = '';
+  $('fres').textContent = '';
+  setTimeout(() => $('fq').focus(), 60);
+}
+
+function closeFind() {
+  $('find').hidden = true;
+  if ($('drawer').hidden && $('sheet').hidden) $('shade').hidden = true;
+}
+
+async function runFind() {
+  const q = $('fq').value.trim();
+  const box = $('fres');
+  box.textContent = '';
+  if (!q) return;
+  const idx = await ensureIndex();
+  if ($('fq').value.trim() !== q) return;
+  const res = searchIndex(idx, q, 60);
+  if (!res.length) {
+    const d = document.createElement('div');
+    d.className = 'none';
+    d.textContent = 'No pages match.';
+    box.appendChild(d);
+    return;
+  }
+  for (const r of res) {
+    const d = document.createElement('div');
+    d.className = 'hit';
+    const t = document.createElement('b');
+    t.textContent = r.title || 'Untitled';
+    const sm = document.createElement('small');
+    sm.textContent = r.path + (r.count ? '  ·  ' + r.count + (r.count === 1 ? ' match' : ' matches') : '');
+    d.appendChild(t);
+    d.appendChild(sm);
+    if (r.snippet) {
+      const sp = document.createElement('span');
+      appendMarked(sp, r.snippet, q);
+      d.appendChild(sp);
+    }
+    d.addEventListener('click', async () => { closeFind(); await openPage(r.id, { q }); });
+    box.appendChild(d);
+  }
+}
+
+function saveSettings() {
+  return store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId, mode: S.mode, theme: S.theme, view: S.view, textSize: S.textSize });
+}
+
+
 function setTool(t) {
   S.tool = t;
   document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
@@ -747,19 +1152,19 @@ function setTool(t) {
 function setLang(code) {
   S.lang = code;
   $('bLang').textContent = langInfo().label;
-  store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId });
+  saveSettings();
 }
 
 function setColor(c) {
   S.color = c;
   $('sw').style.background = c;
-  store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId });
+  saveSettings();
 }
 
 function setWidth(w) {
   S.width = w;
   $('bWidth').textContent = String(w);
-  store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId });
+  saveSettings();
 }
 
 function wire() {
@@ -779,15 +1184,26 @@ function wire() {
   $('bConv').addEventListener('click', () => { clearTimeout(convTimer); convertPending(); });
   $('bMenu').addEventListener('click', openDrawer);
   $('dClose').addEventListener('click', closeDrawer);
-  $('shade').addEventListener('click', () => { closeDrawer(); closeSheet(); });
+  $('shade').addEventListener('click', () => { closeDrawer(); closeSheet(); closeFind(); });
   $('addNb').addEventListener('click', addNotebook);
   $('bGear').addEventListener('click', openSheet);
+  $('bFind').addEventListener('click', openFind);
+  $('fClose').addEventListener('click', closeFind);
+  $('fq').addEventListener('input', () => { clearTimeout(findTimer); findTimer = setTimeout(runFind, 220); });
+  $('bMode').addEventListener('click', () => setMode(S.mode === 'read' ? 'edit' : 'read'));
+  $('rPrev').addEventListener('click', () => goPage(-1));
+  $('rNext').addEventListener('click', () => goPage(1));
+  $('rFit').addEventListener('click', () => { if (S.view === 'text') { S.textSize = 20; $('txt').style.setProperty('--ts', '20px'); saveSettings(); } else fitWidth(); });
+  $('rSmall').addEventListener('click', () => bump(-1));
+  $('rBig').addEventListener('click', () => bump(1));
+  $('rView').addEventListener('click', () => setView(S.view === 'text' ? 'ink' : 'text'));
+  $('rTheme').addEventListener('click', cycleTheme);
   $('sClose').addEventListener('click', closeSheet);
   $('bSync').addEventListener('click', () => doSync(true));
   $('sSave').addEventListener('click', async () => {
     S.clientId = $('fClient').value.trim();
     S.pass = $('fPass').value;
-    await store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId });
+    await saveSettings();
     closeSheet();
     doSync(true);
   });
@@ -816,7 +1232,10 @@ function wire() {
   }
   window.addEventListener('resize', resize);
   window.addEventListener('orientationchange', () => setTimeout(resize, 250));
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') saveNow();
+    else if (reading()) keepAwake(true);
+  });
   window.addEventListener('pagehide', () => { saveNow(); });
   document.addEventListener('gesturestart', e => e.preventDefault());
 }
@@ -831,7 +1250,18 @@ async function init() {
     S.color = st.color || S.color;
     S.width = st.width || S.width;
     if (st.clientId) S.clientId = st.clientId;
+    S.mode = st.mode === 'edit' ? 'edit' : 'read';
+    S.theme = THEMES.includes(st.theme) ? st.theme : 'paper';
+    S.view = st.view === 'text' ? 'text' : 'ink';
+    S.textSize = st.textSize || 20;
   }
+  applyMode();
+  applyTheme();
+  $('txt').style.setProperty('--ts', S.textSize + 'px');
+  $('stage').classList.toggle('textview', S.view === 'text');
+  $('rView').classList.toggle('on', S.view === 'text');
+  resize();
+  if (reading()) keepAwake(true);
   setLang(S.lang);
   setColor(S.color);
   setWidth(S.width);

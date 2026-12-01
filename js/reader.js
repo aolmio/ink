@@ -1,0 +1,126 @@
+function median(a) {
+  if (!a.length) return 16;
+  const s = [...a].sort((x, y) => x - y);
+  return s[Math.floor(s.length / 2)];
+}
+
+function headingLevel(it, med) {
+  const st = String(it.Style || '');
+  if (/title/i.test(st)) return 1;
+  if (/heading[\s_]*1|^h1$/i.test(st)) return 1;
+  if (/heading[\s_]*2|^h2$/i.test(st)) return 2;
+  if (/heading[\s_]*3|^h3$/i.test(st)) return 3;
+  const fs = it.FontSize || 16;
+  if (fs >= med * 1.6) return 1;
+  if (fs >= med * 1.3) return 2;
+  return 0;
+}
+
+function listLines(it) {
+  const lines = String(it.Text || '').split('\n');
+  const done = new Set(it.Done || []);
+  if (it.List === 'Bullet') return lines.map(l => '• ' + l);
+  if (it.List === 'Number') return lines.map((l, i) => (i + 1) + '. ' + l);
+  if (it.List === 'Check') return lines.map((l, i) => (done.has(i) ? '☑ ' : '☐ ') + l);
+  return lines;
+}
+
+export function textOf(doc) {
+  const items = ((doc && doc.Items) || []).filter(i => i.Kind !== 'Pen' && typeof i.Text === 'string' && i.Text.trim() !== '');
+  if (!items.length) return [];
+  const med = median(items.map(i => i.FontSize || 16));
+  const sorted = [...items].sort((a, b) => (a.Y + a.H / 2) - (b.Y + b.H / 2));
+  const lines = [];
+  for (const it of sorted) {
+    const cy = it.Y + it.H / 2;
+    const last = lines[lines.length - 1];
+    if (last && Math.abs(cy - last.cy) < Math.max(last.h, it.H) * 0.45) {
+      last.items.push(it);
+      last.h = Math.max(last.h, it.H);
+    } else lines.push({ cy, h: it.H, items: [it], top: it.Y, bottom: it.Y + it.H });
+  }
+  const out = [];
+  let prevBottom = null;
+  let prevH = 0;
+  for (const ln of lines) {
+    ln.items.sort((a, b) => a.X - b.X);
+    let text = '';
+    if (ln.items.length === 1) text = listLines(ln.items[0]).join('\n');
+    else {
+      let prev = null;
+      for (const it of ln.items) {
+        const t = listLines(it).join(' ');
+        if (prev) {
+          const gap = it.X - (prev.X + prev.W);
+          if (gap > (prev.FontSize || 16) * 0.4 && !/\s$/.test(text)) text += ' ';
+        }
+        text += t;
+        prev = it;
+      }
+    }
+    const head = Math.max(...ln.items.map(i => headingLevel(i, med)));
+    const top = Math.min(...ln.items.map(i => i.Y));
+    const bottom = Math.max(...ln.items.map(i => i.Y + i.H));
+    const gap = prevBottom !== null && top - prevBottom > Math.max(prevH, bottom - top) * 0.8;
+    out.push({ text, head, gap, y: top });
+    prevBottom = bottom;
+    prevH = bottom - top;
+  }
+  return out;
+}
+
+export function plainOf(doc) {
+  return textOf(doc).map(b => b.text).join('\n');
+}
+
+export function findItems(doc, q) {
+  const k = String(q || '').toLowerCase();
+  if (!k) return [];
+  return ((doc && doc.Items) || []).filter(i => i.Kind !== 'Pen' && typeof i.Text === 'string' && i.Text.toLowerCase().includes(k));
+}
+
+export function snippet(text, q) {
+  const t = String(text || '').replace(/\s+/g, ' ');
+  const i = t.toLowerCase().indexOf(String(q).toLowerCase());
+  if (i < 0) return t.slice(0, 60);
+  const a = Math.max(0, i - 24);
+  const b = Math.min(t.length, i + q.length + 40);
+  return (a > 0 ? '…' : '') + t.slice(a, b) + (b < t.length ? '…' : '');
+}
+
+export function searchIndex(index, q, limit) {
+  const k = String(q || '').trim().toLowerCase();
+  if (!k) return [];
+  const res = [];
+  for (const e of index) {
+    const inTitle = e.title.toLowerCase().includes(k);
+    const hay = e.text.toLowerCase();
+    let count = 0;
+    let at = hay.indexOf(k);
+    while (at >= 0 && count < 99) { count++; at = hay.indexOf(k, at + k.length); }
+    if (!inTitle && !count) continue;
+    res.push({ id: e.id, title: e.title, path: e.path, count, snippet: count ? snippet(e.text, q.trim()) : '', score: (inTitle ? 100 : 0) + count });
+  }
+  res.sort((a, b) => b.score - a.score);
+  return res.slice(0, limit || 60);
+}
+
+export function appendMarked(parent, text, q) {
+  const k = String(q || '').toLowerCase();
+  if (!k) { parent.appendChild(document.createTextNode(text)); return 0; }
+  const low = text.toLowerCase();
+  let pos = 0;
+  let n = 0;
+  let at = low.indexOf(k);
+  while (at >= 0) {
+    if (at > pos) parent.appendChild(document.createTextNode(text.slice(pos, at)));
+    const m = document.createElement('mark');
+    m.textContent = text.slice(at, at + k.length);
+    parent.appendChild(m);
+    n++;
+    pos = at + k.length;
+    at = low.indexOf(k, pos);
+  }
+  if (pos < text.length) parent.appendChild(document.createTextNode(text.slice(pos)));
+  return n;
+}

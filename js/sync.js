@@ -18,7 +18,8 @@ export function strip(e) {
     order: e.order || 0,
     level: e.level || 0,
     tags: e.tags || [],
-    modified: e.modified
+    modified: e.modified,
+    dev: e.dev || ''
   };
 }
 
@@ -86,6 +87,7 @@ export async function runSync({ drive, store, pass }) {
 
   const pushUp = async (L, lh) => {
     L.modified = nowIso();
+    L.dev = 'pwa';
     await store.entPut(L);
     if (L.type === 'page') {
       const d = await store.docGet(L.id);
@@ -119,6 +121,7 @@ export async function runSync({ drive, store, pass }) {
     c.name = (L.name || 'Page') + ' (conflict copy)';
     c.order = (L.order || 0) + 0.5;
     c.modified = nowIso();
+    c.dev = 'pwa';
     await store.docPut(id, doc || {});
     await store.entPut(c);
     lmap.set(id, c);
