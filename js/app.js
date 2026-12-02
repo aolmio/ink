@@ -4,7 +4,7 @@ import { Drive } from './drive.js';
 import { runSync, nowIso } from './sync.js';
 import { readReturn, hasToken, token, everSignedIn, signOut, startSignIn, redirectUri } from './auth.js';
 import { recognize } from './recog.js';
-import { render, bbox, hit, measure, fitText } from './ink.js';
+import { render, bbox, hit, measure, fitText, docBounds, lum } from './ink.js';
 import { CONFIG } from './config.js';
 import { textOf, plainOf, searchIndex, findItems, appendMarked } from './reader.js';
 
@@ -38,6 +38,8 @@ const S = {
   pass: '',
   syncing: false,
   mode: 'read',
+  startMode: 'read',
+  zoomMode: 'fit',
   theme: 'paper',
   view: 'ink',
   textSize: 20,
@@ -204,7 +206,7 @@ async function openPage(id, opts) {
   $('title').textContent = e.name;
   await store.kvSet('cur', { nb: S.nb, sec: S.sec, page: S.page });
   S.bb = null;
-  if (S.mode === 'read') fitWidth();
+  if (S.mode === 'read') applyZoomMode();
   if (opts && opts.q) { S.q = opts.q; S.hl = findItems(doc, opts.q); }
   if (opts && opts.end && S.view !== 'text') scrollEnd();
   redraw();
@@ -332,21 +334,46 @@ function closeDrawer() { $('drawer').hidden = true; if ($('sheet').hidden) $('sh
 function openSheet() {
   $('fClient').value = S.clientId;
   $('fPass').value = '';
-  $('redir').textContent = 'Redirect URI to register in Google Cloud: ' + redirectUri();
+  $('fPass').type = 'password';
+  $('tPass').textContent = 'Show';
+  $('redir').textContent = redirectUri();
+  $('rngSize').value = String(S.textSize);
+  $('sizeVal').textContent = S.textSize + ' px';
+  refreshSegs();
   updateSyncInfo();
   $('sheet').hidden = false;
   $('shade').hidden = false;
 }
-function closeSheet() { $('sheet').hidden = true; if ($('drawer').hidden) $('shade').hidden = true; }
+function closeSheet() { $('sheet').hidden = true; if ($('drawer').hidden && $('find').hidden) $('shade').hidden = true; }
+
+function refreshSegs() {
+  const map = { segTheme: S.theme, segZoom: S.zoomMode, segMode: S.startMode };
+  for (const id of Object.keys(map))
+    document.querySelectorAll('#' + id + ' button').forEach(b => b.classList.toggle('on', b.dataset.v === map[id]));
+}
 
 async function updateSyncInfo() {
   const st = await store.kvGet('sync');
   const key = await store.kvGet('key');
+  let state, cls;
+  if (hasToken()) { state = 'Signed in to Google'; cls = 'ok'; }
+  else if (everSignedIn()) { state = 'Sign-in expired. Tap Sync now to sign in again.'; cls = 'warn'; }
+  else { state = 'Not signed in'; cls = 'off'; }
+  $('sState').textContent = state;
+  $('sDot').className = 'dot ' + cls;
   const parts = [];
-  parts.push(hasToken() ? 'Signed in to Google.' : everSignedIn() ? 'Google sign-in expired; Sync will sign in again.' : 'Not signed in.');
-  parts.push(key ? 'Passphrase accepted on this device.' : 'Passphrase not set yet.');
-  if (st && st.last) parts.push('Last sync: ' + new Date(st.last).toLocaleString());
-  $('syncInfo').textContent = parts.join(' ');
+  parts.push(key ? 'Passphrase saved on this device' : 'Passphrase not entered yet');
+  parts.push(st && st.last ? 'Last sync ' + new Date(st.last).toLocaleString() : 'Never synced');
+  $('sLast').textContent = parts.join(' \u00B7 ');
+}
+
+async function saveAndSync() {
+  S.clientId = $('fClient').value.trim();
+  const pw = $('fPass').value;
+  if (pw) S.pass = pw;
+  await saveSettings();
+  closeSheet();
+  doSync(true);
 }
 
 function setSyncState(s) {
@@ -797,9 +824,9 @@ let wl = null;
 let findTimer = null;
 
 function contentBox() {
-  if (!S.doc || !S.doc.Items.length) return null;
-  if (!S.bb) S.bb = bboxOf(S.doc.Items);
-  return isFinite(S.bb.w) && isFinite(S.bb.h) ? S.bb : null;
+  if (!S.doc) return null;
+  if (S.bb === null) S.bb = docBounds(S.doc) || false;
+  return S.bb || null;
 }
 
 function limits() {
@@ -839,6 +866,29 @@ function fitWidth() {
   view.py = 24 - b.y * view.zoom;
   clampView();
   redraw();
+}
+
+const ACTUAL = 1.6;
+
+function actualSize() {
+  animTok++;
+  const b = contentBox();
+  view.zoom = ACTUAL;
+  view.px = b ? 24 - b.x * ACTUAL : 8;
+  view.py = b ? 24 - b.y * ACTUAL : 8;
+  clampView();
+  redraw();
+}
+
+function applyZoomMode() {
+  if (S.zoomMode === 'actual') actualSize();
+  else fitWidth();
+  updateFitLabel();
+}
+
+function updateFitLabel() {
+  $('rFit').textContent = S.zoomMode === 'actual' ? '1:1' : '\u21D4';
+  $('rFit').setAttribute('aria-label', S.zoomMode === 'actual' ? 'Actual size' : 'Fit width');
 }
 
 function scrollEnd() {
@@ -964,7 +1014,26 @@ function renderTextView(end) {
   let first = null;
   for (const b of blocks) {
     const p = document.createElement('p');
-    p.className = (b.head ? 'h' + b.head : '') + (b.gap ? ' gap' : '');
+    if (b.gap) p.className = 'gap';
+    p.style.fontSize = Math.round(b.size * 100) + '%';
+    if (b.bold || b.head) p.style.fontWeight = '700';
+    if (b.italic) p.style.fontStyle = 'italic';
+    const deco = [];
+    if (b.underline) deco.push('underline');
+    if (b.strike) deco.push('line-through');
+    if (deco.length) p.style.textDecoration = deco.join(' ');
+    p.style.textAlign = b.align === 'Center' ? 'center' : b.align === 'Right' ? 'right' : b.align === 'Justify' ? 'justify' : 'left';
+    if (b.shade) {
+      p.style.background = b.shade;
+      p.style.padding = '.2em .55em';
+      p.style.borderRadius = '6px';
+      p.style.color = lum(b.shade) > 0.55 ? '#1F2937' : '#FFFFFF';
+    } else {
+      if (b.highlight) p.style.background = b.highlight + '78';
+      if (b.color && b.color.toUpperCase() !== '#1F2937' && /^#[0-9a-f]{6}$/i.test(b.color)) p.style.color = b.color;
+    }
+    if (b.mono) p.style.fontFamily = 'ui-monospace,Menlo,monospace';
+    if (b.lineGap > 0) p.style.lineHeight = String(Math.max(1.2, 1.75 * b.lineGap / 1.33));
     if (appendMarked(p, b.text, S.q) && !first) first = p;
     col.appendChild(p);
   }
@@ -1039,7 +1108,7 @@ async function setMode(m) {
   S.bb = null;
   requestAnimationFrame(() => {
     resize();
-    if (m === 'read') fitWidth();
+    if (m === 'read') applyZoomMode();
     redraw();
   });
   keepAwake(m === 'read');
@@ -1140,7 +1209,7 @@ async function runFind() {
 }
 
 function saveSettings() {
-  return store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId, mode: S.mode, theme: S.theme, view: S.view, textSize: S.textSize });
+  return store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId, startMode: S.startMode, zoomMode: S.zoomMode, theme: S.theme, view: S.view, textSize: S.textSize });
 }
 
 
@@ -1193,20 +1262,47 @@ function wire() {
   $('bMode').addEventListener('click', () => setMode(S.mode === 'read' ? 'edit' : 'read'));
   $('rPrev').addEventListener('click', () => goPage(-1));
   $('rNext').addEventListener('click', () => goPage(1));
-  $('rFit').addEventListener('click', () => { if (S.view === 'text') { S.textSize = 20; $('txt').style.setProperty('--ts', '20px'); saveSettings(); } else fitWidth(); });
+  $('rFit').addEventListener('click', () => { if (S.view === 'text') { S.textSize = 20; $('txt').style.setProperty('--ts', '20px'); saveSettings(); } else { S.zoomMode = S.zoomMode === 'fit' ? 'actual' : 'fit'; applyZoomMode(); saveSettings(); toast(S.zoomMode === 'actual' ? 'Actual size, same as Windows at 100%' : 'Fit width'); } });
   $('rSmall').addEventListener('click', () => bump(-1));
   $('rBig').addEventListener('click', () => bump(1));
   $('rView').addEventListener('click', () => setView(S.view === 'text' ? 'ink' : 'text'));
   $('rTheme').addEventListener('click', cycleTheme);
   $('sClose').addEventListener('click', closeSheet);
   $('bSync').addEventListener('click', () => doSync(true));
-  $('sSave').addEventListener('click', async () => {
-    S.clientId = $('fClient').value.trim();
-    S.pass = $('fPass').value;
-    await saveSettings();
-    closeSheet();
-    doSync(true);
+  $('sSave').addEventListener('click', saveAndSync);
+  $('sNow').addEventListener('click', saveAndSync);
+  $('tPass').addEventListener('click', () => {
+    const f = $('fPass');
+    f.type = f.type === 'password' ? 'text' : 'password';
+    $('tPass').textContent = f.type === 'password' ? 'Show' : 'Hide';
   });
+  $('cRedir').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(redirectUri()); toast('Address copied'); } catch (e) { toast('Press and hold the address to copy'); }
+  });
+  $('rngSize').addEventListener('input', e => {
+    S.textSize = Number(e.target.value);
+    $('sizeVal').textContent = S.textSize + ' px';
+    $('txt').style.setProperty('--ts', S.textSize + 'px');
+    saveSettings();
+  });
+  document.querySelectorAll('#segTheme button').forEach(b => b.addEventListener('click', () => {
+    S.theme = b.dataset.v;
+    applyTheme();
+    refreshSegs();
+    saveSettings();
+  }));
+  document.querySelectorAll('#segZoom button').forEach(b => b.addEventListener('click', () => {
+    S.zoomMode = b.dataset.v;
+    refreshSegs();
+    updateFitLabel();
+    saveSettings();
+    if (reading() && S.view !== 'text') applyZoomMode();
+  }));
+  document.querySelectorAll('#segMode button').forEach(b => b.addEventListener('click', () => {
+    S.startMode = b.dataset.v;
+    refreshSegs();
+    saveSettings();
+  }));
   $('sForget').addEventListener('click', async () => {
     signOut();
     await store.kvDel('key');
@@ -1250,13 +1346,16 @@ async function init() {
     S.color = st.color || S.color;
     S.width = st.width || S.width;
     if (st.clientId) S.clientId = st.clientId;
-    S.mode = st.mode === 'edit' ? 'edit' : 'read';
+    S.startMode = st.startMode === 'edit' ? 'edit' : 'read';
+    S.mode = S.startMode;
+    S.zoomMode = st.zoomMode === 'actual' ? 'actual' : 'fit';
     S.theme = THEMES.includes(st.theme) ? st.theme : 'paper';
     S.view = st.view === 'text' ? 'text' : 'ink';
     S.textSize = st.textSize || 20;
   }
   applyMode();
   applyTheme();
+  updateFitLabel();
   $('txt').style.setProperty('--ts', S.textSize + 'px');
   $('stage').classList.toggle('textview', S.view === 'text');
   $('rView').classList.toggle('on', S.view === 'text');

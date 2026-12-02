@@ -1,4 +1,4 @@
-const CACHE = 'inkloom-v2';
+const CACHE = 'inkloom-v3';
 const FILES = [
   './',
   'index.html',

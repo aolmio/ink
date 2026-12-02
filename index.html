@@ -61,20 +61,44 @@
 </aside>
 <div id="shade" hidden></div>
 <section id="sheet" hidden>
-  <div class="dhead"><strong>Sync and settings</strong><button id="sClose" aria-label="Close">&#10005;</button></div>
-  <label>Google OAuth client ID<input id="fClient" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com"></label>
-  <label>Sync passphrase<input id="fPass" type="password" autocomplete="off" placeholder="Same passphrase on every device"></label>
-  <p class="hint" id="redir"></p>
-  <div class="btns">
-    <button id="sSave" class="primary">Save and sync</button>
-    <button id="sForget">Sign out and forget key</button>
+  <div class="dhead"><strong>Settings</strong><button id="sClose" aria-label="Close">&#10005;</button></div>
+  <div class="sbody">
+    <div class="card">
+      <div class="stat"><span id="sDot" class="dot off"></span><div class="statx"><b id="sState">Not signed in</b><small id="sLast"></small></div></div>
+      <button id="sNow" class="primary wide">Sync now</button>
+    </div>
+    <h4>Reading</h4>
+    <div class="card">
+      <div class="line"><span>Theme</span><div class="seg" id="segTheme"><button data-v="paper">Paper</button><button data-v="sepia">Sepia</button><button data-v="dark">Dark</button></div></div>
+      <div class="line"><span>Open pages at</span><div class="seg" id="segZoom"><button data-v="fit">Fit width</button><button data-v="actual">Actual size</button></div></div>
+      <div class="line"><span>Start in</span><div class="seg" id="segMode"><button data-v="read">Reading</button><button data-v="edit">Editing</button></div></div>
+      <div class="line"><span>Text view size</span><div class="rng"><input id="rngSize" type="range" min="14" max="40" step="2"><b id="sizeVal"></b></div></div>
+      <p class="hint">Actual size shows text the same size as Windows at 100%. Text view reflows typed text and keeps sizes, bold, alignment and line gaps.</p>
+    </div>
+    <h4>Google Drive sync</h4>
+    <div class="card">
+      <label>Client ID<input id="fClient" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com"></label>
+      <label>Passphrase<div class="pw"><input id="fPass" type="password" autocomplete="off" placeholder="Same passphrase on every device"><button id="tPass" type="button">Show</button></div></label>
+      <p class="hint">Redirect address to register in Google Cloud:</p>
+      <p class="addr" id="redir"></p>
+      <div class="btns"><button id="cRedir">Copy address</button></div>
+      <p class="hint">Forgot the passphrase? Open Inkloom on Windows, then File, Sync with Google Drive, Recovery.</p>
+      <button id="sSave" class="primary wide">Save and sync</button>
+    </div>
+    <h4>Backup</h4>
+    <div class="card">
+      <div class="btns">
+        <button id="sExport">Export backup</button>
+        <button id="sImport">Import backup</button>
+        <input type="file" id="fFile" accept=".json,.inkbackup,application/json" hidden>
+      </div>
+    </div>
+    <h4>Account</h4>
+    <div class="card">
+      <button id="sForget" class="danger wide">Sign out and forget key on this device</button>
+      <p class="hint">Notes on this device are kept.</p>
+    </div>
   </div>
-  <div class="btns">
-    <button id="sExport">Export backup</button>
-    <button id="sImport">Import backup</button>
-    <input type="file" id="fFile" accept=".json,.inkbackup,application/json" hidden>
-  </div>
-  <p class="hint" id="syncInfo"></p>
 </section>
 <section id="find" hidden>
   <div class="dhead"><input id="fq" type="search" placeholder="Search all pages" autocomplete="off" spellcheck="false"><button id="fClose" aria-label="Close">&#10005;</button></div>

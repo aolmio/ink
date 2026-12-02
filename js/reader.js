@@ -62,7 +62,25 @@ export function textOf(doc) {
     const top = Math.min(...ln.items.map(i => i.Y));
     const bottom = Math.max(...ln.items.map(i => i.Y + i.H));
     const gap = prevBottom !== null && top - prevBottom > Math.max(prevH, bottom - top) * 0.8;
-    out.push({ text, head, gap, y: top });
+    const lead = ln.items[0];
+    const lfs = lead.FontSize || 16;
+    out.push({
+      text,
+      head,
+      gap,
+      y: top,
+      size: Math.max(0.6, Math.min(3, lfs / med)),
+      bold: !!lead.Bold,
+      italic: !!lead.Italic,
+      underline: !!(lead.Underline || lead.Link),
+      strike: !!lead.Strike,
+      align: lead.Align || (lead.Left || lead.Kind === 'Text' ? 'Left' : 'Center'),
+      shade: lead.Shade || '',
+      highlight: lead.Highlight || '',
+      color: lead.Stroke || '',
+      mono: /consolas|mono|courier/i.test(lead.Font || ''),
+      lineGap: lead.LineGap || 0
+    });
     prevBottom = bottom;
     prevH = bottom - top;
   }
