@@ -3,4 +3,4 @@ main = "src/index.js"
 compatibility_date = "2024-11-01"
 
 [vars]
-ALLOWED_ORIGIN = "https://YOURNAME.github.io"
+ALLOWED_ORIGIN = "https://aolmio.github.io/"
