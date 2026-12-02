@@ -81,7 +81,128 @@ function wrap(c, text, maxW) {
   return lines.length ? lines : [''];
 }
 
+function styleAt(it, runs, i) {
+  for (const r of runs) {
+    if (i >= r.Start && i < r.Start + r.Len) return r;
+  }
+  return null;
+}
+
+function eff(it, r, link, done) {
+  const base = Math.max(4, it.FontSize || 16);
+  return {
+    size: r && r.Size >= 4 ? r.Size : base,
+    bold: r && r.Bold !== undefined && r.Bold !== null ? !!r.Bold : !!it.Bold,
+    italic: r && r.Italic !== undefined && r.Italic !== null ? !!r.Italic : !!it.Italic,
+    font: r && r.Font ? r.Font : it.Font,
+    color: r && r.Color ? r.Color : null,
+    hl: r && r.Highlight ? r.Highlight : null,
+    u: r && r.Underline !== undefined && r.Underline !== null ? !!r.Underline : !!(it.Underline || link),
+    s: done || (r && r.Strike !== undefined && r.Strike !== null ? !!r.Strike : !!it.Strike)
+  };
+}
+
+function pieceFont(st, sketch) {
+  return fontStr({ Font: st.font, Bold: st.bold, Italic: st.italic }, st.size, sketch);
+}
+
+function splitPieces(c, it, runs, text, start, off, link, done, sketch) {
+  const pieces = [];
+  let a = start;
+  const end = start + text.length;
+  while (a < end) {
+    const r = styleAt(it, runs, off + a);
+    let b = a + 1;
+    while (b < end && styleAt(it, runs, off + b) === r) b++;
+    const st = eff(it, r, link, done);
+    c.font = pieceFont(st, sketch);
+    const t = text.slice(a - start, b - start);
+    pieces.push({ text: t, st, w: c.measureText(t).width });
+    a = b;
+  }
+  return pieces;
+}
+
+function trimLine(c, pieces, sketch) {
+  const out = pieces.slice();
+  while (out.length && /^\s*$/.test(out[out.length - 1].text)) out.pop();
+  if (out.length) {
+    const last = out[out.length - 1];
+    const t = last.text.replace(/\s+$/, '');
+    if (t !== last.text) {
+      c.font = pieceFont(last.st, sketch);
+      out[out.length - 1] = { text: t, st: last.st, w: c.measureText(t).width };
+    }
+  }
+  return out;
+}
+
+function layoutRuns(c, it, maxW, sketch) {
+  const runs = it.Runs;
+  const fs = Math.max(4, it.FontSize || 16);
+  const list = it.List || 'None';
+  const listed = list === 'Bullet' || list === 'Number' || list === 'Check';
+  const indent = listed ? fs * 1.5 : 0;
+  const paras = String(it.Text || '').replace(/\r/g, '').split('\n');
+  const free = it.Kind === 'Text' && !it.Fixed;
+  const gap = fs * PARA;
+  const ratio = it.LineGap > 0 ? it.LineGap : LINE;
+  const wrapW = Math.max(10, maxW - indent) + 3;
+  const link = !!it.Link;
+  const out = [];
+  let y = 0, w = 0, num = 0, off = 0;
+  paras.forEach((p, k) => {
+    const done = list === 'Check' && Array.isArray(it.Done) && it.Done.indexOf(k) >= 0;
+    let mark = null;
+    if (listed && p.trim()) {
+      num++;
+      mark = list === 'Bullet' ? '•' : list === 'Number' ? num + '.' : done ? '☑' : '☐';
+    }
+    const lines = [];
+    if (p === '') lines.push([]);
+    else if (free) lines.push(splitPieces(c, it, runs, p, 0, off, link, done, sketch));
+    else {
+      let cur = [], curW = 0, pos = 0;
+      const flush = () => { lines.push(trimLine(c, cur, sketch)); cur = []; curW = 0; };
+      const put = (tp) => {
+        const tw = tp.reduce((a, q) => a + q.w, 0);
+        const blank = tp.every(q => /^\s*$/.test(q.text));
+        if (cur.length === 0 && blank) return;
+        if (cur.length && curW + tw > wrapW && !blank) flush();
+        cur = cur.concat(tp);
+        curW += tw;
+      };
+      for (const tk of tokens(p)) {
+        const tp = splitPieces(c, it, runs, tk, pos, off, link, done, sketch);
+        const tw = tp.reduce((a, q) => a + q.w, 0);
+        if (tw > wrapW) {
+          let q0 = pos;
+          for (const ch of Array.from(tk)) {
+            put(splitPieces(c, it, runs, ch, q0, off, link, done, sketch));
+            q0 += ch.length;
+          }
+        } else put(tp);
+        pos += tk.length;
+      }
+      if (cur.length || lines.length === 0) flush();
+    }
+    lines.forEach((pcs, j) => {
+      let x = 0, mx = fs;
+      for (const q of pcs) { q.x = x; x += q.w; mx = Math.max(mx, q.st.size); }
+      if (!pcs.length) mx = fs;
+      const lh = mx * ratio;
+      out.push({ text: pcs.map(q => q.text).join(''), pieces: pcs, y, w: x, lh, mx, mark: j === 0 ? mark : null, done });
+      w = Math.max(w, x + indent);
+      y += lh;
+    });
+    y += gap;
+    off += p.length + 1;
+  });
+  return { lines: out, width: w, height: Math.max(0, y - gap), lh: fs * ratio, fs, indent, wrapW, runs: true };
+}
+
 function layoutText(c, it, maxW, sketch) {
+  if (Array.isArray(it.Runs) && it.Runs.length) return layoutRuns(c, it, maxW, sketch);
   const fs = Math.max(4, it.FontSize || 16);
   const list = it.List || 'None';
   const listed = list === 'Bullet' || list === 'Number' || list === 'Check';
@@ -120,7 +241,7 @@ function layoutText(c, it, maxW, sketch) {
 const layouts = new WeakMap();
 
 function cachedLayout(c, it, maxW, sketch) {
-  const key = [it.Text, it.FontSize, it.Font, it.Bold, it.Italic, it.W, it.H, it.Fixed, it.List, it.LineGap, it.Kind, maxW, sketch].join('\u0001');
+  const key = [it.Text, it.FontSize, it.Font, it.Bold, it.Italic, it.W, it.H, it.Fixed, it.List, it.LineGap, it.Kind, maxW, sketch, it.Runs ? JSON.stringify(it.Runs) : '', it.Link].join('\u0001');
   const hit = layouts.get(it);
   if (hit && hit.key === key) return hit.lay;
   const lay = layoutText(c, it, maxW, sketch);
@@ -415,7 +536,44 @@ function roundRect(c, x, y, w, h, r) {
   c.closePath();
 }
 
+function paintRuns(c, lay, it, ox, oy, al, color, hl, sketch) {
+  const fs = lay.fs;
+  c.textBaseline = 'alphabetic';
+  c.textAlign = 'left';
+  for (const L of lay.lines) {
+    let x = ox + lay.indent;
+    if (al === 'Center') x += (lay.wrapW - L.w) / 2;
+    else if (al === 'Right') x += lay.wrapW - L.w;
+    const top = oy + L.y;
+    const base = top + L.lh / 2 + L.mx * 0.39;
+    for (const q of L.pieces) {
+      const st = q.st;
+      const px = x + q.x;
+      const h = st.hl ? rgb(st.hl) : null;
+      if (h) {
+        c.fillStyle = 'rgba(' + h[0] + ',' + h[1] + ',' + h[2] + ',0.47)';
+        c.fillRect(px - 0.5, top, q.w + 1, L.lh);
+      } else if (hl && q.text !== '') {
+        c.fillStyle = hl;
+        c.fillRect(px - 0.5, top, q.w + 1, L.lh);
+      }
+      c.font = pieceFont(st, sketch);
+      c.fillStyle = st.color ? (css(st.color) || color) : color;
+      if (q.text !== '') c.fillText(q.text, px, base);
+      const th = Math.max(1, st.size / 16);
+      if (q.text !== '' && st.u) c.fillRect(px, base + st.size * 0.1, q.w, th);
+      if (q.text !== '' && st.s) c.fillRect(px, base - st.size * 0.3, q.w, th);
+    }
+    if (L.mark) {
+      c.font = (it.List === 'Check' ? '' : (it.Italic ? 'italic ' : '') + (it.Bold ? 'bold ' : '')) + fs + 'px ' + (it.List === 'Check' ? SYMBOL : family(it.Font, sketch));
+      c.fillStyle = color;
+      c.fillText(L.mark, ox, base);
+    }
+  }
+}
+
 function paintLines(c, lay, it, ox, oy, al, color, hl, sketch) {
+  if (lay.runs) return paintRuns(c, lay, it, ox, oy, al, color, hl, sketch);
   const fs = lay.fs;
   c.font = fontStr(it, fs, sketch);
   c.textBaseline = 'middle';

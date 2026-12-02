@@ -1,3 +1,4 @@
 export const CONFIG = {
-  clientId: ''
+  clientId: '',
+  workerUrl: ''
 };

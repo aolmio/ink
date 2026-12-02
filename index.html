@@ -77,7 +77,8 @@
     </div>
     <h4>Google Drive sync</h4>
     <div class="card">
-      <label>Client ID<input id="fClient" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com"></label>
+      <label>Sign-in service address (Cloudflare Worker, optional)<input id="fWorker" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://inkloom-auth.yourname.workers.dev"></label>
+      <label>Client ID (only if no service address)<input id="fClient" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com"></label>
       <label>Passphrase<div class="pw"><input id="fPass" type="password" autocomplete="off" placeholder="Same passphrase on every device"><button id="tPass" type="button">Show</button></div></label>
       <p class="hint">Redirect address to register in Google Cloud:</p>
       <p class="addr" id="redir"></p>

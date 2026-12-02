@@ -25,6 +25,44 @@ function listLines(it) {
   return lines;
 }
 
+function spansOf(it) {
+  if (!Array.isArray(it.Runs) || !it.Runs.length) return null;
+  const fs = it.FontSize || 16;
+  const lines = String(it.Text || '').split('\n');
+  const done = new Set(it.Done || []);
+  const out = [];
+  let off = 0;
+  lines.forEach((l, k) => {
+    if (k > 0) out.push({ t: '\n' });
+    let pre = '';
+    if (it.List === 'Bullet') pre = '• ';
+    else if (it.List === 'Number') pre = (k + 1) + '. ';
+    else if (it.List === 'Check') pre = (done.has(k) ? '☑ ' : '☐ ');
+    if (pre) out.push({ t: pre });
+    let a = 0;
+    while (a < l.length) {
+      const r = it.Runs.find(x => off + a >= x.Start && off + a < x.Start + x.Len) || null;
+      let b = a + 1;
+      while (b < l.length && (it.Runs.find(x => off + b >= x.Start && off + b < x.Start + x.Len) || null) === r) b++;
+      const sp = { t: l.slice(a, b) };
+      if (r) {
+        if (r.Size >= 4) sp.size = r.Size / fs;
+        if (r.Bold !== undefined && r.Bold !== null) sp.bold = !!r.Bold;
+        if (r.Italic !== undefined && r.Italic !== null) sp.italic = !!r.Italic;
+        if (r.Underline !== undefined && r.Underline !== null) sp.underline = !!r.Underline;
+        if (r.Strike !== undefined && r.Strike !== null) sp.strike = !!r.Strike;
+        if (r.Color) sp.color = r.Color;
+        if (r.Highlight) sp.highlight = r.Highlight;
+        if (r.Font) sp.font = r.Font;
+      }
+      out.push(sp);
+      a = b;
+    }
+    off += l.length + 1;
+  });
+  return out;
+}
+
 export function textOf(doc) {
   const items = ((doc && doc.Items) || []).filter(i => i.Kind !== 'Pen' && typeof i.Text === 'string' && i.Text.trim() !== '');
   if (!items.length) return [];
@@ -79,7 +117,8 @@ export function textOf(doc) {
       highlight: lead.Highlight || '',
       color: lead.Stroke || '',
       mono: /consolas|mono|courier/i.test(lead.Font || ''),
-      lineGap: lead.LineGap || 0
+      lineGap: lead.LineGap || 0,
+      spans: ln.items.length === 1 ? spansOf(lead) : null
     });
     prevBottom = bottom;
     prevH = bottom - top;

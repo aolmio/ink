@@ -2,7 +2,7 @@ import { store } from './store.js';
 import { randomId, seal, open, toB64, fromB64 } from './crypto.js';
 import { Drive } from './drive.js';
 import { runSync, nowIso } from './sync.js';
-import { readReturn, hasToken, token, everSignedIn, signOut, startSignIn, redirectUri } from './auth.js';
+import { readReturn, hasToken, ensureToken, finishCode, workerOn, workerUrl, setWorkerUrl, everSignedIn, signOut, startSignIn, redirectUri } from './auth.js';
 import { recognize } from './recog.js';
 import { render, bbox, hit, measure, fitText, docBounds, lum } from './ink.js';
 import { CONFIG } from './config.js';
@@ -333,6 +333,7 @@ function openDrawer() { buildTree(); $('drawer').hidden = false; $('shade').hidd
 function closeDrawer() { $('drawer').hidden = true; if ($('sheet').hidden) $('shade').hidden = true; }
 function openSheet() {
   $('fClient').value = S.clientId;
+  $('fWorker').value = workerUrl();
   $('fPass').value = '';
   $('fPass').type = 'password';
   $('tPass').textContent = 'Show';
@@ -369,6 +370,7 @@ async function updateSyncInfo() {
 
 async function saveAndSync() {
   S.clientId = $('fClient').value.trim();
+  setWorkerUrl($('fWorker').value);
   const pw = $('fPass').value;
   if (pw) S.pass = pw;
   await saveSettings();
@@ -382,9 +384,13 @@ function setSyncState(s) {
   b.classList.toggle('err', s === 'err');
 }
 
+function signIn(interactive) {
+  startSignIn(S.clientId, interactive).catch(e => toast('Sign-in: ' + e.message, 4500));
+}
+
 async function doSync(manual) {
   if (S.syncing) return;
-  if (!S.clientId) {
+  if (!S.clientId && !workerOn()) {
     if (manual) { openSheet(); toast('Enter your Google client ID first'); }
     return;
   }
@@ -393,7 +399,7 @@ async function doSync(manual) {
       await saveNow();
       sessionStorage.setItem('inkloom.resume', '1');
       if (S.pass) sessionStorage.setItem('inkloom.pass', S.pass);
-      startSignIn(S.clientId, false);
+      signIn(false);
     }
     return;
   }
@@ -401,7 +407,7 @@ async function doSync(manual) {
   setSyncState('busy');
   try {
     await saveNow();
-    const drive = new Drive(async () => token());
+    const drive = new Drive(() => ensureToken());
     const stats = await runSync({ drive, store, pass: S.pass || null });
     S.pass = '';
     await loadEnts();
@@ -425,8 +431,10 @@ async function doSync(manual) {
   } catch (e) {
     setSyncState('err');
     if (e.code === 'auth') {
-      if (manual) { sessionStorage.setItem('inkloom.resume', '1'); if (S.pass) sessionStorage.setItem('inkloom.pass', S.pass); startSignIn(S.clientId, false); }
+      if (manual) { sessionStorage.setItem('inkloom.resume', '1'); if (S.pass) sessionStorage.setItem('inkloom.pass', S.pass); signIn(false); }
       else toast('Sign-in expired. Tap the cloud to sign in.');
+    } else if (e.code === 'net') {
+      if (manual) toast(e.message, 3500);
     } else if (e.code === 'pass') {
       openSheet();
       toast(e.message);
@@ -1034,7 +1042,25 @@ function renderTextView(end) {
     }
     if (b.mono) p.style.fontFamily = 'ui-monospace,Menlo,monospace';
     if (b.lineGap > 0) p.style.lineHeight = String(Math.max(1.2, 1.75 * b.lineGap / 1.33));
-    if (appendMarked(p, b.text, S.q) && !first) first = p;
+    if (b.spans) {
+      let hit = 0;
+      for (const sp of b.spans) {
+        const e = document.createElement('span');
+        if (sp.size) e.style.fontSize = Math.round(sp.size * 100) / 100 + 'em';
+        if (sp.bold !== undefined) e.style.fontWeight = sp.bold ? '700' : '400';
+        if (sp.italic !== undefined) e.style.fontStyle = sp.italic ? 'italic' : 'normal';
+        const dec = [];
+        if (sp.underline) dec.push('underline');
+        if (sp.strike) dec.push('line-through');
+        if (dec.length) e.style.textDecoration = dec.join(' ');
+        if (sp.color && /^#[0-9a-f]{6}$/i.test(sp.color)) e.style.color = sp.color;
+        if (sp.highlight && /^#[0-9a-f]{6}$/i.test(sp.highlight)) e.style.background = sp.highlight + '78';
+        if (sp.font) e.style.fontFamily = /consolas|mono|courier/i.test(sp.font) ? 'ui-monospace,Menlo,monospace' : /times|georgia|cambria|serif/i.test(sp.font) ? 'Georgia,serif' : '"' + sp.font + '",sans-serif';
+        hit += appendMarked(e, sp.t, S.q);
+        p.appendChild(e);
+      }
+      if (hit && !first) first = p;
+    } else if (appendMarked(p, b.text, S.q) && !first) first = p;
     col.appendChild(p);
   }
   const note = text => {
@@ -1337,7 +1363,7 @@ function wire() {
 }
 
 async function init() {
-  const back = readReturn();
+  let back = readReturn();
   wire();
   resize();
   const st = await store.kvGet('settings');
@@ -1374,10 +1400,13 @@ async function init() {
   const resume = sessionStorage.getItem('inkloom.resume') === '1';
   S.pass = sessionStorage.getItem('inkloom.pass') || '';
   sessionStorage.removeItem('inkloom.pass');
+  if (back && back.code) {
+    try { back = await finishCode(back); } catch (e) { back = { error: e.message }; }
+  }
   if (back && back.error) {
     sessionStorage.removeItem('inkloom.resume');
     if (back.error === 'interaction_required' || back.error === 'login_required' || back.error === 'consent_required') {
-      if (resume && S.clientId) startSignIn(S.clientId, true);
+      if (resume && S.clientId) signIn(true);
       return;
     }
     toast('Google sign-in: ' + back.error, 4000);
@@ -1388,7 +1417,7 @@ async function init() {
     doSync(true);
     return;
   }
-  if (hasToken() && S.clientId) doSync(false);
+  if (hasToken() && (S.clientId || workerOn())) doSync(false);
 }
 
 init().catch(e => {
