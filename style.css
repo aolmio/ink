@@ -216,3 +216,8 @@ body.immersive #bar, body.immersive #reader { display: none; }
 .advbody .btns { margin: 8px 0; }
 #diag { margin: 8px 0 0; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; font: 12.5px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 #diag[hidden] { display: none; }
+
+.step[hidden], #lblClient[hidden] { display: none; }
+.verb { font-variant-numeric: tabular-nums; color: var(--mute); font-size: 13px; }
+#sUpdate { margin-top: 10px; }
+#sUpdate:disabled { opacity: .6; }

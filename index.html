@@ -70,14 +70,14 @@
     </div>
     <h4>Connect Google Drive</h4>
     <div class="card steps">
-      <div class="step"><span class="n">1</span><div class="sx"><b>Sign-in service</b><p>The address of your Cloudflare Worker. Leave empty only if you use a client ID below.</p><input id="fWorker" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://inkloom-auth.yourname.workers.dev"></div></div>
-      <div class="step"><span class="n">2</span><div class="sx"><b>Passphrase</b><p>Use the same one on every device. It never leaves this device.</p><div class="pw"><input id="fPass" type="password" autocomplete="off" placeholder="Your sync passphrase"><button id="tPass" type="button">Show</button></div></div></div>
+      <div class="step" id="stepSvc"><span class="n">1</span><div class="sx"><b>Sign-in service</b><p>The address of your Cloudflare Worker. Leave empty only if you use a client ID below.</p><input id="fWorker" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://inkloom-auth.yourname.workers.dev"></div></div>
+      <div class="step"><span class="n" id="nPass">2</span><div class="sx"><b>Passphrase</b><p>Use the same one on every device. It never leaves this device.</p><div class="pw"><input id="fPass" type="password" autocomplete="off" placeholder="Your sync passphrase"><button id="tPass" type="button">Show</button></div></div></div>
       <button id="sSave" class="primary wide">Save and sync</button>
     </div>
     <details class="card adv">
       <summary>Advanced and troubleshooting</summary>
       <div class="advbody">
-        <label>Client ID (only without a sign-in service)<input id="fClient" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com"></label>
+        <label id="lblClient">Client ID (only without a sign-in service)<input id="fClient" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com"></label>
         <p class="hint">Redirect address to register in Google Cloud</p>
         <p class="addr" id="redir"></p>
         <div class="btns"><button id="cRedir">Copy address</button><button id="bTest">Test connection</button></div>
@@ -92,6 +92,12 @@
       <div class="line"><span>Start in</span><div class="seg" id="segMode"><button data-v="read">Reading</button><button data-v="edit">Editing</button></div></div>
       <div class="line"><span>Text view size</span><div class="rng"><input id="rngSize" type="range" min="14" max="40" step="2"><b id="sizeVal"></b></div></div>
       <p class="hint">Actual size shows text the same size as Windows at 100%. Text view reflows typed text and keeps sizes, bold, alignment and line gaps.</p>
+    </div>
+    <h4>App</h4>
+    <div class="card">
+      <div class="line"><span>Version</span><b id="verText" class="verb"></b></div>
+      <button id="sUpdate" class="wide">Check for update and reload</button>
+      <p class="hint">Loads the newest version right now. Your notes and sign-in stay on this device.</p>
     </div>
     <h4>Backup</h4>
     <div class="card">

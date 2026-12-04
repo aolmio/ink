@@ -13,10 +13,15 @@ export function redirectUri() {
 }
 
 export function workerUrl() {
-  return (localStorage.getItem(WORKER) || CONFIG.workerUrl || '').replace(/\/+$/, '');
+  return (CONFIG.workerUrl || localStorage.getItem(WORKER) || '').replace(/\/+$/, '');
+}
+
+export function embedded() {
+  return !!(CONFIG.workerUrl || CONFIG.clientId);
 }
 
 export function setWorkerUrl(v) {
+  if (CONFIG.workerUrl) return;
   v = (v || '').trim().replace(/\/+$/, '');
   if (v) localStorage.setItem(WORKER, v);
   else localStorage.removeItem(WORKER);

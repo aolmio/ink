@@ -2,7 +2,7 @@ import { store } from './store.js';
 import { randomId, seal, open, toB64, fromB64 } from './crypto.js';
 import { Drive } from './drive.js';
 import { runSync, nowIso } from './sync.js';
-import { readReturn, hasToken, ensureToken, finishCode, workerOn, workerUrl, setWorkerUrl, everSignedIn, signOut, startSignIn, redirectUri, probeWorker } from './auth.js';
+import { readReturn, hasToken, ensureToken, finishCode, workerOn, workerUrl, setWorkerUrl, everSignedIn, signOut, startSignIn, redirectUri, probeWorker, embedded } from './auth.js';
 import { recognize } from './recog.js';
 import { render, bbox, hit, measure, fitText, docBounds, lum } from './ink.js';
 import { CONFIG } from './config.js';
@@ -337,7 +337,35 @@ async function manage(e) {
 
 function openDrawer() { buildTree(); $('drawer').hidden = false; $('shade').hidden = false; }
 function closeDrawer() { $('drawer').hidden = true; if ($('sheet').hidden) $('shade').hidden = true; }
+function applyEmbedded() {
+  const emb = embedded();
+  $('stepSvc').hidden = emb;
+  $('lblClient').hidden = !!CONFIG.clientId;
+  $('nPass').textContent = emb ? '1' : '2';
+  $('verText').textContent = CONFIG.version || '';
+}
+
+async function updateApp() {
+  const b = $('sUpdate');
+  b.disabled = true;
+  b.textContent = 'Updating\u2026';
+  try {
+    await saveNow();
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const r of regs) { try { await r.update(); } catch (e) {} }
+      for (const r of regs) { try { await r.unregister(); } catch (e) {} }
+    }
+    if (window.caches) {
+      const keys = await caches.keys();
+      for (const k of keys) await caches.delete(k);
+    }
+  } catch (e) {}
+  location.reload();
+}
+
 function openSheet() {
+  applyEmbedded();
   $('fClient').value = S.clientId;
   $('fWorker').value = workerUrl();
   $('fPass').value = '';
@@ -407,8 +435,8 @@ async function testConnection() {
 }
 
 async function saveAndSync() {
-  S.clientId = $('fClient').value.trim();
-  setWorkerUrl($('fWorker').value);
+  if (!CONFIG.clientId) S.clientId = $('fClient').value.trim();
+  if (!CONFIG.workerUrl) setWorkerUrl($('fWorker').value);
   const pw = $('fPass').value;
   if (pw) S.pass = pw;
   await saveSettings();
@@ -1341,6 +1369,7 @@ function wire() {
   $('sSave').addEventListener('click', saveAndSync);
   $('sNow').addEventListener('click', saveAndSync);
   $('bTest').addEventListener('click', testConnection);
+  $('sUpdate').addEventListener('click', updateApp);
   $('tPass').addEventListener('click', () => {
     const f = $('fPass');
     f.type = f.type === 'password' ? 'text' : 'password';
@@ -1415,7 +1444,7 @@ async function init() {
     S.lang = st.lang || S.lang;
     S.color = st.color || S.color;
     S.width = st.width || S.width;
-    if (st.clientId) S.clientId = st.clientId;
+    if (st.clientId && !CONFIG.clientId) S.clientId = st.clientId;
     S.startMode = st.startMode === 'edit' ? 'edit' : 'read';
     S.mode = S.startMode;
     S.zoomMode = st.zoomMode === 'actual' ? 'actual' : 'fit';
