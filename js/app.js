@@ -6,7 +6,7 @@ import { readReturn, hasToken, ensureToken, finishCode, workerOn, workerUrl, set
 import { recognize } from './recog.js';
 import { render, bbox, hit, measure, fitText, docBounds, lum } from './ink.js';
 import { CONFIG } from './config.js';
-import { textOf, plainOf, searchIndex, findItems, appendMarked } from './reader.js';
+import { textOf, plainOf, searchIndex, findItems, appendMarked, matchRanges, appendRanged } from './reader.js';
 
 const $ = id => document.getElementById(id);
 const cv = $('cv');
@@ -249,7 +249,13 @@ function buildTree() {
     for (const sc of kids(nb.id, 'sec')) {
       row('sec', sc.name, [{ label: '+', run: () => addChild(sc, 'page') }, { label: '⋯', run: () => manage(sc) }]);
       for (const pg of kids(sc.id, 'page')) {
-        const d = row('pg' + (pg.id === S.page ? ' cur' : ''), (pg.dev === 'win' ? '\uD83D\uDDA5 ' : pg.dev === 'pwa' ? '\uD83D\uDCF1 ' : '') + pg.name, [{ label: '⋯', run: () => manage(pg) }]);
+        const d = row('pg' + (pg.id === S.page ? ' cur' : ''), pg.name, [{ label: '⋯', run: () => manage(pg) }]);
+        if (pg.dev === 'win' || pg.dev === 'pwa') {
+          const bd = document.createElement('span');
+          bd.className = 'dev';
+          bd.textContent = pg.dev === 'win' ? 'Windows' : 'iPhone';
+          d.insertBefore(bd, d.children[1] || null);
+        }
         d.addEventListener('click', async () => { closeDrawer(); await openPage(pg.id); });
       }
     }
@@ -895,7 +901,7 @@ function applyZoomMode() {
 }
 
 function updateFitLabel() {
-  $('rFit').textContent = S.zoomMode === 'actual' ? '1:1' : '\u21D4';
+  $('rFit').textContent = S.zoomMode === 'actual' ? '1:1' : 'Fit';
   $('rFit').setAttribute('aria-label', S.zoomMode === 'actual' ? 'Actual size' : 'Fit width');
 }
 
@@ -1044,6 +1050,8 @@ function renderTextView(end) {
     if (b.lineGap > 0) p.style.lineHeight = String(Math.max(1.2, 1.75 * b.lineGap / 1.33));
     if (b.spans) {
       let hit = 0;
+      const ranges = matchRanges(b.spans.map(x => x.t).join(''), S.q);
+      let off = 0;
       for (const sp of b.spans) {
         const e = document.createElement('span');
         if (sp.size) e.style.fontSize = Math.round(sp.size * 100) / 100 + 'em';
@@ -1056,7 +1064,8 @@ function renderTextView(end) {
         if (sp.color && /^#[0-9a-f]{6}$/i.test(sp.color)) e.style.color = sp.color;
         if (sp.highlight && /^#[0-9a-f]{6}$/i.test(sp.highlight)) e.style.background = sp.highlight + '78';
         if (sp.font) e.style.fontFamily = /consolas|mono|courier/i.test(sp.font) ? 'ui-monospace,Menlo,monospace' : /times|georgia|cambria|serif/i.test(sp.font) ? 'Georgia,serif' : '"' + sp.font + '",sans-serif';
-        hit += appendMarked(e, sp.t, S.q);
+        hit += appendRanged(e, sp.t, off, ranges);
+        off += sp.t.length;
         p.appendChild(e);
       }
       if (hit && !first) first = p;
@@ -1091,8 +1100,9 @@ const THEMES = ['paper', 'sepia', 'dark'];
 
 function applyTheme() {
   $('stage').dataset.theme = S.theme;
+  document.documentElement.dataset.theme = S.theme;
   const m = document.querySelector('meta[name="theme-color"]');
-  if (m) m.content = S.theme === 'dark' ? '#0b0f14' : '#0f766e';
+  if (m) m.content = S.theme === 'dark' ? '#0d1013' : S.theme === 'sepia' ? '#ece2cb' : '#f5f2ec';
 }
 
 function cycleTheme() {
@@ -1118,7 +1128,6 @@ function bump(dir) {
 function applyMode() {
   document.body.classList.toggle('reading', S.mode === 'read');
   document.body.classList.remove('immersive');
-  $('bMode').textContent = S.mode === 'read' ? '✎' : '📖';
   $('bMode').setAttribute('aria-label', S.mode === 'read' ? 'Switch to editing' : 'Switch to reading');
   if (S.mode === 'edit' && S.view === 'text') {
     S.view = 'ink';

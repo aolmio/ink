@@ -16,28 +16,48 @@ function headingLevel(it, med) {
   return 0;
 }
 
+function lvl(it, k) {
+  const v = Array.isArray(it.Levels) ? it.Levels[k] | 0 : 0;
+  return v < 0 ? 0 : v > 5 ? 5 : v;
+}
+
+function prefixes(it, lines) {
+  const done = new Set(it.Done || []);
+  const counters = [];
+  return lines.map((l, k) => {
+    const lv = lvl(it, k);
+    const pad = '\u00A0\u00A0\u00A0\u00A0'.repeat(lv);
+    if (!l.trim()) return '';
+    counters[lv] = (counters[lv] || 0) + 1;
+    for (let q = lv + 1; q < 8; q++) counters[q] = 0;
+    const n = counters[lv];
+    if (it.List === 'Bullet') return pad + (lv === 0 ? '• ' : lv === 1 ? '◦ ' : '▪ ');
+    if (it.List === 'Check') return pad + (done.has(k) ? '☑ ' : '☐ ');
+    let m;
+    if (lv % 3 === 0) m = n + '.';
+    else if (lv % 3 === 1) { let r = '', v = n; do { v--; r = String.fromCharCode(97 + v % 26) + r; v = Math.floor(v / 26); } while (v > 0); m = r + '.'; }
+    else { const t = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x']; m = (n >= 1 && n <= 10 ? t[n - 1] : String(n)) + '.'; }
+    return pad + m + ' ';
+  });
+}
+
 function listLines(it) {
   const lines = String(it.Text || '').split('\n');
-  const done = new Set(it.Done || []);
-  if (it.List === 'Bullet') return lines.map(l => '• ' + l);
-  if (it.List === 'Number') return lines.map((l, i) => (i + 1) + '. ' + l);
-  if (it.List === 'Check') return lines.map((l, i) => (done.has(i) ? '☑ ' : '☐ ') + l);
-  return lines;
+  if (it.List !== 'Bullet' && it.List !== 'Number' && it.List !== 'Check') return lines;
+  const pre = prefixes(it, lines);
+  return lines.map((l, i) => pre[i] + l);
 }
 
 function spansOf(it) {
   if (!Array.isArray(it.Runs) || !it.Runs.length) return null;
   const fs = it.FontSize || 16;
   const lines = String(it.Text || '').split('\n');
-  const done = new Set(it.Done || []);
+  const pres = (it.List === 'Bullet' || it.List === 'Number' || it.List === 'Check') ? prefixes(it, lines) : null;
   const out = [];
   let off = 0;
   lines.forEach((l, k) => {
     if (k > 0) out.push({ t: '\n' });
-    let pre = '';
-    if (it.List === 'Bullet') pre = '• ';
-    else if (it.List === 'Number') pre = (k + 1) + '. ';
-    else if (it.List === 'Check') pre = (done.has(k) ? '☑ ' : '☐ ');
+    const pre = pres ? pres[k] : '';
     if (pre) out.push({ t: pre });
     let a = 0;
     while (a < l.length) {
@@ -177,6 +197,38 @@ export function appendMarked(parent, text, q) {
     n++;
     pos = at + k.length;
     at = low.indexOf(k, pos);
+  }
+  if (pos < text.length) parent.appendChild(document.createTextNode(text.slice(pos)));
+  return n;
+}
+
+export function matchRanges(text, q) {
+  const k = String(q || '').toLowerCase();
+  const out = [];
+  if (!k) return out;
+  const low = String(text || '').toLowerCase();
+  let at = low.indexOf(k);
+  while (at >= 0) {
+    out.push([at, at + k.length]);
+    at = low.indexOf(k, at + k.length);
+  }
+  return out;
+}
+
+export function appendRanged(parent, text, offset, ranges) {
+  let pos = 0;
+  let n = 0;
+  const end = offset + text.length;
+  for (const r of ranges) {
+    if (r[1] <= offset || r[0] >= end) continue;
+    const a = Math.max(r[0], offset) - offset;
+    const b = Math.min(r[1], end) - offset;
+    if (a > pos) parent.appendChild(document.createTextNode(text.slice(pos, a)));
+    const m = document.createElement('mark');
+    m.textContent = text.slice(a, b);
+    parent.appendChild(m);
+    n++;
+    pos = b;
   }
   if (pos < text.length) parent.appendChild(document.createTextNode(text.slice(pos)));
   return n;

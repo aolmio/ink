@@ -137,6 +137,24 @@ function trimLine(c, pieces, sketch) {
   return out;
 }
 
+function lvOf(it, k, listed) {
+  if (!listed || !Array.isArray(it.Levels)) return 0;
+  const v = it.Levels[k] | 0;
+  return v < 0 ? 0 : v > 5 ? 5 : v;
+}
+
+function markOf(list, counters, lv, done) {
+  counters[lv] = (counters[lv] || 0) + 1;
+  for (let q = lv + 1; q < 8; q++) counters[q] = 0;
+  if (list === 'Bullet') return lv === 0 ? '•' : lv === 1 ? '◦' : '▪';
+  if (list === 'Check') return done ? '☑' : '☐';
+  const n = counters[lv];
+  if (lv % 3 === 0) return n + '.';
+  if (lv % 3 === 1) { let r = '', v = n; do { v--; r = String.fromCharCode(97 + v % 26) + r; v = Math.floor(v / 26); } while (v > 0); return r + '.'; }
+  const t = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x'];
+  return (n >= 1 && n <= 10 ? t[n - 1] : String(n)) + '.';
+}
+
 function layoutRuns(c, it, maxW, sketch) {
   const runs = it.Runs;
   const fs = Math.max(4, it.FontSize || 16);
@@ -147,17 +165,18 @@ function layoutRuns(c, it, maxW, sketch) {
   const free = it.Kind === 'Text' && !it.Fixed;
   const gap = fs * PARA;
   const ratio = it.LineGap > 0 ? it.LineGap : LINE;
-  const wrapW = Math.max(10, maxW - indent) + 3;
   const link = !!it.Link;
+  const wrapW = Math.max(10, maxW - indent) + 3;
   const out = [];
-  let y = 0, w = 0, num = 0, off = 0;
+  let y = 0, w = 0, off = 0;
+  const counters = [];
   paras.forEach((p, k) => {
     const done = list === 'Check' && Array.isArray(it.Done) && it.Done.indexOf(k) >= 0;
+    const lv = lvOf(it, k, listed);
+    const ox = lv * fs * 1.5;
+    const wrapW = Math.max(10, maxW - indent - ox) + 3;
     let mark = null;
-    if (listed && p.trim()) {
-      num++;
-      mark = list === 'Bullet' ? '•' : list === 'Number' ? num + '.' : done ? '☑' : '☐';
-    }
+    if (listed && p.trim()) mark = markOf(list, counters, lv, done);
     const lines = [];
     if (p === '') lines.push([]);
     else if (free) lines.push(splitPieces(c, it, runs, p, 0, off, link, done, sketch));
@@ -191,8 +210,8 @@ function layoutRuns(c, it, maxW, sketch) {
       for (const q of pcs) { q.x = x; x += q.w; mx = Math.max(mx, q.st.size); }
       if (!pcs.length) mx = fs;
       const lh = mx * ratio;
-      out.push({ text: pcs.map(q => q.text).join(''), pieces: pcs, y, w: x, lh, mx, mark: j === 0 ? mark : null, done });
-      w = Math.max(w, x + indent);
+      out.push({ text: pcs.map(q => q.text).join(''), pieces: pcs, y, w: x, lh, mx, mark: j === 0 ? mark : null, done, ox });
+      w = Math.max(w, x + indent + ox);
       y += lh;
     });
     y += gap;
@@ -218,19 +237,19 @@ function layoutText(c, it, maxW, sketch) {
   }
   const wrapW = Math.max(10, maxW - indent) + 3;
   const out = [];
-  let y = 0, w = 0, num = 0;
+  let y = 0, w = 0;
+  const counters = [];
   paras.forEach((p, k) => {
-    const lines = free ? [p] : wrap(c, p, wrapW);
+    const lv = lvOf(it, k, listed);
+    const ox = lv * fs * 1.5;
+    const lines = free ? [p] : wrap(c, p, Math.max(10, wrapW - ox));
     const done = list === 'Check' && Array.isArray(it.Done) && it.Done.indexOf(k) >= 0;
     let mark = null;
-    if (listed && p.trim()) {
-      num++;
-      mark = list === 'Bullet' ? '•' : list === 'Number' ? num + '.' : done ? '☑' : '☐';
-    }
+    if (listed && p.trim()) mark = markOf(list, counters, lv, done);
     lines.forEach((t, j) => {
       const lw = c.measureText(t === '' ? ' ' : t).width;
-      out.push({ text: t, y, w: lw, mark: j === 0 ? mark : null, done });
-      w = Math.max(w, lw + indent);
+      out.push({ text: t, y, w: lw, mark: j === 0 ? mark : null, done, ox });
+      w = Math.max(w, lw + indent + ox);
       y += lh;
     });
     y += gap;
@@ -241,7 +260,7 @@ function layoutText(c, it, maxW, sketch) {
 const layouts = new WeakMap();
 
 function cachedLayout(c, it, maxW, sketch) {
-  const key = [it.Text, it.FontSize, it.Font, it.Bold, it.Italic, it.W, it.H, it.Fixed, it.List, it.LineGap, it.Kind, maxW, sketch, it.Runs ? JSON.stringify(it.Runs) : '', it.Link].join('\u0001');
+  const key = [it.Text, it.FontSize, it.Font, it.Bold, it.Italic, it.W, it.H, it.Fixed, it.List, it.LineGap, it.Kind, maxW, sketch, it.Levels ? it.Levels.join(',') : '', it.Runs ? JSON.stringify(it.Runs) : '', it.Link].join('\u0001');
   const hit = layouts.get(it);
   if (hit && hit.key === key) return hit.lay;
   const lay = layoutText(c, it, maxW, sketch);
@@ -541,7 +560,7 @@ function paintRuns(c, lay, it, ox, oy, al, color, hl, sketch) {
   c.textBaseline = 'alphabetic';
   c.textAlign = 'left';
   for (const L of lay.lines) {
-    let x = ox + lay.indent;
+    let x = ox + lay.indent + (L.ox || 0);
     if (al === 'Center') x += (lay.wrapW - L.w) / 2;
     else if (al === 'Right') x += lay.wrapW - L.w;
     const top = oy + L.y;
@@ -567,7 +586,7 @@ function paintRuns(c, lay, it, ox, oy, al, color, hl, sketch) {
     if (L.mark) {
       c.font = (it.List === 'Check' ? '' : (it.Italic ? 'italic ' : '') + (it.Bold ? 'bold ' : '')) + fs + 'px ' + (it.List === 'Check' ? SYMBOL : family(it.Font, sketch));
       c.fillStyle = color;
-      c.fillText(L.mark, ox, base);
+      c.fillText(L.mark, ox + (L.ox || 0), base);
     }
   }
 }
@@ -580,7 +599,7 @@ function paintLines(c, lay, it, ox, oy, al, color, hl, sketch) {
   c.textAlign = 'left';
   const th = Math.max(1, fs / 16);
   for (const L of lay.lines) {
-    let x = ox + lay.indent;
+    let x = ox + lay.indent + (L.ox || 0);
     if (al === 'Center') x += (lay.wrapW - L.w) / 2;
     else if (al === 'Right') x += lay.wrapW - L.w;
     const top = oy + L.y;
@@ -595,7 +614,7 @@ function paintLines(c, lay, it, ox, oy, al, color, hl, sketch) {
     if (L.text !== '' && (it.Strike || L.done)) c.fillRect(x, my + fs * 0.02, L.w, th);
     if (L.mark) {
       c.font = (it.List === 'Check' ? '' : (it.Italic ? 'italic ' : '') + (it.Bold ? 'bold ' : '')) + fs + 'px ' + (it.List === 'Check' ? SYMBOL : family(it.Font, sketch));
-      c.fillText(L.mark, ox, my);
+      c.fillText(L.mark, ox + (L.ox || 0), my);
       c.font = fontStr(it, fs, sketch);
     }
   }
@@ -709,12 +728,25 @@ function drawLine(c, it) {
   if (!ok) return;
   c.beginPath();
   c.moveTo(e.a.x, e.a.y);
-  c.lineTo(e.b.x, e.b.y);
+  let endAng = Math.atan2(e.b.y - e.a.y, e.b.x - e.a.x);
+  let mx = (e.a.x + e.b.x) / 2, my = (e.a.y + e.b.y) / 2;
+  if (!SKETCH && it.Smooth) {
+    c.bezierCurveTo(mx, e.a.y, mx, e.b.y, e.b.x, e.b.y);
+    if (Math.abs(e.b.x - mx) > 0.01) endAng = e.b.x > mx ? 0 : Math.PI;
+  } else if (!SKETCH && it.Curve) {
+    const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y;
+    const len = Math.sqrt(dx * dx + dy * dy) || 1;
+    const qx = mx - dy / len * it.Curve * len, qy = my + dx / len * it.Curve * len;
+    c.quadraticCurveTo(qx, qy, e.b.x, e.b.y);
+    endAng = Math.atan2(e.b.y - qy, e.b.x - qx);
+    mx = 0.25 * e.a.x + 0.5 * qx + 0.25 * e.b.x;
+    my = 0.25 * e.a.y + 0.5 * qy + 0.25 * e.b.y;
+  } else c.lineTo(e.b.x, e.b.y);
   c.stroke();
   c.setLineDash([]);
   const sw = it.StrokeWidth === undefined ? 2 : it.StrokeWidth;
   if (it.Kind === 'Arrow' && it.Head !== 'None') {
-    const ang = Math.atan2(e.b.y - e.a.y, e.b.x - e.a.x), L = 8 + sw * 2.2, sp = 0.45;
+    const ang = endAng, L = 8 + sw * 2.2, sp = 0.45;
     const p1 = [e.b.x - L * Math.cos(ang - sp), e.b.y - L * Math.sin(ang - sp)];
     const p2 = [e.b.x - L * Math.cos(ang + sp), e.b.y - L * Math.sin(ang + sp)];
     c.beginPath();
@@ -733,7 +765,6 @@ function drawLine(c, it) {
     c.font = fs + 'px ' + (SKETCH ? HAND : FONT);
     const w = c.measureText(it.Text).width;
     const h = fs * LINE;
-    const mx = (e.a.x + e.b.x) / 2, my = (e.a.y + e.b.y) / 2;
     c.fillStyle = BG;
     roundRect(c, mx - w / 2 - 5, my - h / 2 - 1, w + 10, h + 2, 3);
     c.fill();
