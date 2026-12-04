@@ -165,11 +165,9 @@ export function everSignedIn() {
 }
 
 export async function signOut() {
-  const session = localStorage.getItem(SESSION);
   localStorage.removeItem(TOKEN);
   localStorage.removeItem(SEEN);
   localStorage.removeItem(SESSION);
-  if (workerOn() && session) { try { await wpost('/revoke', { session }); } catch (e) {} }
 }
 
 export async function startSignIn(clientId, interactive) {
