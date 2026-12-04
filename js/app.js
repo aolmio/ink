@@ -2,7 +2,7 @@ import { store } from './store.js';
 import { randomId, seal, open, toB64, fromB64 } from './crypto.js';
 import { Drive } from './drive.js';
 import { runSync, nowIso } from './sync.js';
-import { readReturn, hasToken, ensureToken, finishCode, workerOn, workerUrl, setWorkerUrl, everSignedIn, signOut, startSignIn, redirectUri } from './auth.js';
+import { readReturn, hasToken, ensureToken, finishCode, workerOn, workerUrl, setWorkerUrl, everSignedIn, signOut, startSignIn, redirectUri, probeWorker } from './auth.js';
 import { recognize } from './recog.js';
 import { render, bbox, hit, measure, fitText, docBounds, lum } from './ink.js';
 import { CONFIG } from './config.js';
@@ -372,6 +372,38 @@ async function updateSyncInfo() {
   parts.push(key ? 'Passphrase saved on this device' : 'Passphrase not entered yet');
   parts.push(st && st.last ? 'Last sync ' + new Date(st.last).toLocaleString() : 'Never synced');
   $('sLast').textContent = parts.join(' \u00B7 ');
+  $('sErr').hidden = !lastSyncError;
+  $('sErr').textContent = lastSyncError;
+}
+
+let lastSyncError = '';
+
+async function testConnection() {
+  const box = $('diag');
+  box.hidden = false;
+  box.textContent = 'Testing\u2026';
+  const L = [];
+  L.push('App address: ' + redirectUri());
+  if (workerOn()) {
+    const p = await probeWorker();
+    if (!p.reachable && p.error) L.push('Service: cannot reach ' + workerUrl() + ' (' + p.error + ')');
+    else if (p.data) {
+      L.push('Service: reachable');
+      L.push(p.data.originAllowed ? 'Origin: allowed' : 'Origin: NOT allowed. Set ALLOWED_ORIGIN to ' + location.origin);
+      L.push(p.data.missing && p.data.missing.length ? 'Missing on service: ' + p.data.missing.join(', ') : 'Service secrets: all set');
+    } else L.push('Service: answered with an error');
+  } else L.push(S.clientId ? 'Mode: client ID (token lasts one hour)' : 'Nothing configured yet');
+  L.push('Signed in: ' + (hasToken() ? 'yes' : 'no'));
+  if (hasToken()) {
+    try {
+      const d = new Drive(() => ensureToken());
+      const f = await d.list();
+      L.push('Google Drive: OK, ' + Object.keys(f).length + ' file(s) in the app folder');
+    } catch (e) {
+      L.push('Google Drive: ' + (e.message || 'failed'));
+    }
+  }
+  box.textContent = L.join('\n');
 }
 
 async function saveAndSync() {
@@ -391,7 +423,7 @@ function setSyncState(s) {
 }
 
 function signIn(interactive) {
-  startSignIn(S.clientId, interactive).catch(e => toast('Sign-in: ' + e.message, 4500));
+  startSignIn(S.clientId, interactive).catch(e => { lastSyncError = 'Sign-in: ' + e.message; toast(lastSyncError, 5000); openSheet(); });
 }
 
 async function doSync(manual) {
@@ -428,6 +460,7 @@ async function doSync(manual) {
       await openPage(id);
     } else buildTree();
     setSyncState('ok');
+    lastSyncError = '';
     const bits = [];
     if (stats.up) bits.push(stats.up + ' sent');
     if (stats.down) bits.push(stats.down + ' received');
@@ -436,6 +469,7 @@ async function doSync(manual) {
     if (manual || bits.length) toast(bits.length ? 'Synced: ' + bits.join(', ') : 'Everything is up to date');
   } catch (e) {
     setSyncState('err');
+    lastSyncError = e.message || 'Sync failed';
     if (e.code === 'auth') {
       if (manual) { sessionStorage.setItem('inkloom.resume', '1'); if (S.pass) sessionStorage.setItem('inkloom.pass', S.pass); signIn(false); }
       else toast('Sign-in expired. Tap the cloud to sign in.');
@@ -1306,6 +1340,7 @@ function wire() {
   $('bSync').addEventListener('click', () => doSync(true));
   $('sSave').addEventListener('click', saveAndSync);
   $('sNow').addEventListener('click', saveAndSync);
+  $('bTest').addEventListener('click', testConnection);
   $('tPass').addEventListener('click', () => {
     const f = $('fPass');
     f.type = f.type === 'password' ? 'text' : 'password';

@@ -73,7 +73,12 @@ export function readReturn() {
 }
 
 export async function finishCode(ret) {
-  const r = await wpost('/exchange', { code: ret.code, verifier: ret.verifier, redirectUri: redirectUri() });
+  let r;
+  try {
+    r = await wpost('/exchange', { code: ret.code, verifier: ret.verifier, redirectUri: redirectUri() });
+  } catch (e) {
+    throw new Error('Cannot reach the sign-in service. Check the address in Settings.');
+  }
   localStorage.removeItem(VERIFIER);
   if (r.status !== 200) throw new Error((r.data.detail || r.data.error || 'Sign-in failed'));
   localStorage.setItem(SESSION, r.data.session);
@@ -139,6 +144,22 @@ export async function ensureToken() {
   return pending;
 }
 
+export function dropToken() {
+  localStorage.removeItem(TOKEN);
+}
+
+export async function probeWorker() {
+  const out = { reachable: false };
+  try {
+    const r = await fetch(workerUrl() + '/', { cache: 'no-store' });
+    out.reachable = r.ok;
+    out.data = await r.json();
+  } catch (e) {
+    out.error = String(e && e.message || e);
+  }
+  return out;
+}
+
 export function everSignedIn() {
   return localStorage.getItem(SEEN) === '1';
 }
@@ -155,8 +176,14 @@ export async function startSignIn(clientId, interactive) {
   const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
   localStorage.setItem(STATE, state);
   if (workerOn()) {
-    const cfg = await (await fetch(workerUrl() + '/config')).json();
-    if (!cfg.clientId) throw new Error('The sign-in service has no client ID set.');
+    let cfg;
+    try {
+      const r = await fetch(workerUrl() + '/config');
+      cfg = await r.json();
+    } catch (e) {
+      throw new Error('Cannot reach the sign-in service. Check the address in Settings.');
+    }
+    if (!cfg.clientId) throw new Error(cfg.detail || cfg.error || 'The sign-in service has no client ID set.');
     const verifier = b64u(crypto.getRandomValues(new Uint8Array(48)));
     const challenge = b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
     localStorage.setItem(VERIFIER, verifier);

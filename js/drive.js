@@ -1,3 +1,5 @@
+import { dropToken } from './auth.js';
+
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 
@@ -7,15 +9,35 @@ export class Drive {
   }
 
   async call(url, init = {}) {
-    const token = await this.getToken();
-    const headers = Object.assign({}, init.headers || {}, { Authorization: 'Bearer ' + token });
-    const r = await fetch(url, Object.assign({}, init, { headers }));
+    let r;
+    for (let round = 0; round < 2; round++) {
+      const token = await this.getToken();
+      const headers = Object.assign({}, init.headers || {}, { Authorization: 'Bearer ' + token });
+      try {
+        r = await fetch(url, Object.assign({}, init, { headers }));
+      } catch (err) {
+        const e = new Error('No connection to Google Drive. Will retry later.');
+        e.code = 'net';
+        throw e;
+      }
+      if (r.status === 401 && round === 0) {
+        dropToken();
+        continue;
+      }
+      break;
+    }
     if (r.status === 401) {
-      const e = new Error('Sign-in expired');
+      const e = new Error('Google rejected the sign-in. Tap Sign out in Settings, then sign in again and allow the Google Drive permission.');
       e.code = 'auth';
       throw e;
     }
-    if (!r.ok) throw new Error('Drive error ' + r.status + ' ' + (await r.text()).slice(0, 200));
+    if (!r.ok) {
+      const txt = (await r.text()).slice(0, 300);
+      let msg = 'Google Drive error ' + r.status + '. ' + txt;
+      if (r.status === 403 && txt.includes('accessNotConfigured')) msg = 'Google Drive API is not switched on in your Google Cloud project. Enable it under APIs & Services > Library.';
+      else if (r.status === 403) msg = 'Google refused access (403). Sign out, then sign in again and allow the Google Drive permission.';
+      throw new Error(msg);
+    }
     return r;
   }
 
