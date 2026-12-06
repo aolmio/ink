@@ -39,7 +39,7 @@ export function wordCount(text) {
   return words(text);
 }
 
-export function buildNotes({ pages, diary, memories }) {
+export function buildNotes({ pages, diary, memories, captures }) {
   const notes = [];
   for (const p of pages || []) {
     const text = p.text || '';
@@ -53,6 +53,14 @@ export function buildNotes({ pages, diary, memories }) {
     const text = (m.title || '') + '\n' + (m.text || '');
     notes.push({ id: 'm:' + m.id, kind: 'memory', ref: m.id, title: m.title || m.date || 'Memory', text: m.text || '', path: 'Memory', date: m.date || '', manual: [], tags: tagsIn(text), links: linksIn(text), out: [], missing: [], mentions: [] });
   }
+  for (const c of captures || []) {
+    if (c.archived) continue;
+    const text = [c.text, c.summary, (c.ideas || []).join('\n'), c.why, c.output].filter(Boolean).join('\n');
+    let title = (c.text || '').split('\n').map(x => x.trim()).find(Boolean) || '';
+    if (!title && c.url) { try { title = new URL(c.url).hostname.replace(/^www\./, ''); } catch (e) { title = c.url; } }
+    if (title.length > 60) title = title.slice(0, 59) + '…';
+    notes.push({ id: 'c:' + c.id, kind: 'cap', ref: c.id, title: title || 'Capture', text, path: 'Capture', date: c.created || '', manual: (c.tags || []).map(norm).filter(Boolean), tags: [...new Set([...(c.tags || []).map(norm).filter(Boolean), ...tagsIn(text)])], links: linksIn(text), out: [], missing: [], mentions: [], rel: c.link || '' });
+  }
   const byTitle = new Map();
   for (const n of notes) {
     const k = norm(n.title);
@@ -64,6 +72,10 @@ export function buildNotes({ pages, diary, memories }) {
       if (id && id !== n.id) { if (!n.out.includes(id)) n.out.push(id); }
       else if (!id) n.missing.push(t);
     }
+  }
+  const noteIds = new Set(notes.map(n => n.id));
+  for (const n of notes) {
+    if (n.kind === 'cap' && n.rel && noteIds.has('p:' + n.rel) && !n.out.includes('p:' + n.rel)) n.out.push('p:' + n.rel);
   }
   const pageNotes = notes.filter(n => n.kind === 'page' || n.kind === 'memory');
   for (const n of notes) {
@@ -104,8 +116,8 @@ export function allTags(notes) {
 }
 
 export function graphOf(notes, opts) {
-  const o = Object.assign({ tags: true, diary: true, memories: true, mentions: false }, opts || {});
-  const keep = notes.filter(n => n.kind === 'page' || (n.kind === 'diary' && o.diary) || (n.kind === 'memory' && o.memories));
+  const o = Object.assign({ tags: true, diary: true, memories: true, mentions: false, captures: false }, opts || {});
+  const keep = notes.filter(n => n.kind === 'page' || (n.kind === 'diary' && o.diary) || (n.kind === 'memory' && o.memories) || (n.kind === 'cap' && o.captures));
   const ids = new Set(keep.map(n => n.id));
   const nodes = keep.map(n => ({ id: n.id, kind: n.kind, label: n.title, ref: n.ref, deg: 0 }));
   const edges = [];
@@ -235,7 +247,7 @@ export function distanceKm(aLat, aLon, bLat, bLon) {
   return 12742 * Math.asin(Math.sqrt(s));
 }
 
-export function yearStats({ year, diary, tlogs, checks, habits, goals, memories, pages, tags }) {
+export function yearStats({ year, diary, tlogs, checks, habits, goals, memories, pages, tags, slogs }) {
   const y = String(year);
   const inY = d => typeof d === 'string' && d.slice(0, 4) === y;
   const dEntries = diary.filter(d => inY(d.date) && ((d.text && d.text.trim()) || d.mood || d.energy));
@@ -278,8 +290,15 @@ export function yearStats({ year, diary, tlogs, checks, habits, goals, memories,
   for (const m of mem) busy[Number((m.date || '').slice(5, 7)) - 1 || 0]++;
   for (const d of dEntries) busy[Number(d.date.slice(5, 7)) - 1]++;
   const bi = busy.indexOf(Math.max(...busy));
+  const sl = (slogs || []).filter(x => inY(x.date));
+  const studyMinutes = Math.round(sl.reduce((t, x) => t + (x.minutes || 0) + (x.secs || 0) / 60, 0));
+  const studyCards = sl.reduce((t, x) => t + (x.cards || 0), 0);
+  const studyDays = new Set(sl.map(x => x.date)).size;
   return {
     year: Number(year),
+    studyMinutes,
+    studyCards,
+    studyDays,
     diaryDays: dEntries.length,
     wordsWritten: written.reduce((s, d) => s + wordCount(d.text), 0),
     bestStreak: best,

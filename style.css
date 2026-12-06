@@ -404,6 +404,7 @@ body.lifeopen { overflow: hidden; }
 .gn .hit { fill: transparent; }
 .gn.diary circle:not(.hit) { fill: #f59e0b; }
 .gn.memory circle:not(.hit) { fill: #db2777; }
+.gn.cap circle:not(.hit) { fill: #7c3aed; }
 .gn.tag circle:not(.hit) { fill: var(--mute); }
 .gn.dim { opacity: .18; }
 .gn.sel circle:not(.hit) { stroke: var(--ink); stroke-width: 2.5; }

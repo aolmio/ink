@@ -136,13 +136,13 @@ async function reviewPane() {
   yearList = list;
   if (!list.includes(reviewYear)) reviewYear = list[list.length - 1];
   const pages = await kit.hooks.pages();
-  const notes = buildNotes({ pages, diary, memories: mems });
+  const notes = buildNotes({ pages, diary, memories: mems, captures: all('cap') });
   const tags = allTags(notes);
-  const st = yearStats({ year: reviewYear, diary, tlogs, checks: all('check'), habits: all('habit'), goals: all('goal'), memories: mems, pages: kit.hooks.ents().filter(e => e.type === 'page'), tags });
+  const st = yearStats({ year: reviewYear, diary, tlogs, checks: all('check'), habits: all('habit'), goals: all('goal'), memories: mems, pages: kit.hooks.ents().filter(e => e.type === 'page'), tags, slogs: all('slog') });
   const idx = list.indexOf(reviewYear);
   const cell = (n, l) => '<div class="stat2"><b>' + n + '</b><small>' + l + '</small></div>';
   let h = '<div class="yr"><button data-act="yprev" ' + (idx <= 0 ? 'disabled' : '') + '>' + svg('<path d="m15 18-6-6 6-6"/>') + '</button><div><small>Year in review</small><b>' + reviewYear + '</b></div><button data-act="ynext" ' + (idx >= list.length - 1 ? 'disabled' : '') + '>' + svg('<path d="m9 18 6-6-6-6"/>') + '</button></div>';
-  h += '<div class="grid2">' + cell(st.diaryDays, 'diary days') + cell(st.wordsWritten.toLocaleString(), 'words written') + cell(st.bestStreak, 'best writing streak') + cell(st.avgMood ? MOODS[Math.max(0, Math.round(st.avgMood) - 1)] + ' ' + st.avgMood : '–', 'average mood') + cell(st.avgEnergy || '–', 'average energy') + cell(st.tasksDone, 'tasks done') + cell(st.habitCheckins, 'habit check-ins') + cell(st.goalsAchieved, 'goals achieved') + cell(st.memories, 'memories') + cell(st.photos, 'photos') + cell(st.places, 'places') + cell(st.notesTouched, 'notes updated') + '</div>';
+  h += '<div class="grid2">' + cell(st.diaryDays, 'diary days') + cell(st.wordsWritten.toLocaleString(), 'words written') + cell(st.bestStreak, 'best writing streak') + cell(st.avgMood ? MOODS[Math.max(0, Math.round(st.avgMood) - 1)] + ' ' + st.avgMood : '–', 'average mood') + cell(st.avgEnergy || '–', 'average energy') + cell(st.tasksDone, 'tasks done') + cell(st.habitCheckins, 'habit check-ins') + cell(st.goalsAchieved, 'goals achieved') + cell(st.memories, 'memories') + cell(st.photos, 'photos') + cell(st.places, 'places') + cell(st.notesTouched, 'notes updated') + cell(st.studyMinutes.toLocaleString(), 'minutes studied') + cell(st.studyCards.toLocaleString(), 'cards reviewed') + '</div>';
   let bars = '';
   for (let i = 0; i < 12; i++) {
     const mh = st.moodMonthly[i] * 12;
@@ -153,6 +153,7 @@ async function reviewPane() {
   h += '<h4>Mood and energy by month</h4><div class="card"><svg class="chart" viewBox="0 0 316 70" preserveAspectRatio="none">' + bars + '</svg><div class="mlabels">' + MONTHS.map(m => '<span>' + m[0] + '</span>').join('') + '</div><div class="legend"><span><i class="bm"></i>Mood</span><span><i class="be"></i>Energy</span></div></div>';
   const facts = [];
   if (st.topHabit) facts.push('Most consistent habit: <b>' + esc(st.topHabit.title) + '</b>, ' + st.topHabit.count + ' check-ins.');
+  if (st.studyDays) facts.push('You studied on <b>' + st.studyDays + '</b> day' + (st.studyDays === 1 ? '' : 's') + ', about ' + Math.round(st.studyMinutes / st.studyDays) + ' minutes a day.');
   if (st.busiestMonth >= 0) facts.push('Busiest month: <b>' + MONTH_FULL[st.busiestMonth] + '</b>.');
   if (st.longest) facts.push('Longest diary entry: <b>' + esc(dayLabel(st.longest.date)) + '</b>, ' + st.longest.words + ' words.');
   if (facts.length) h += '<h4>Highlights</h4><div class="card facts">' + facts.map(f => '<p>' + f + '</p>').join('') + '</div>';
@@ -161,7 +162,7 @@ async function reviewPane() {
     const mx = st.topTags[0].count;
     h += '<h4>Top tags</h4><div class="card">' + st.topTags.map(t => '<div class="tbar"><span>#' + esc(t.tag) + '</span><i style="width:' + Math.max(8, Math.round(t.count * 100 / mx)) + '%"></i><em>' + t.count + '</em></div>').join('') + '</div>';
   }
-  if (!st.diaryDays && !st.tasksDone && !st.memories) h += '<p class="empty">Nothing recorded for ' + reviewYear + ' yet. Use the diary, tasks and memories and this page fills in.</p>';
+  if (!st.diaryDays && !st.tasksDone && !st.memories && !st.studyDays) h += '<p class="empty">Nothing recorded for ' + reviewYear + ' yet. Use the diary, tasks and memories and this page fills in.</p>';
   return h;
 }
 

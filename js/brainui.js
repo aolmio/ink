@@ -6,7 +6,7 @@ import { memoryForm } from './journalui.js';
 
 let tagSel = '';
 let collOpen = '';
-let graphOpts = { tags: true, diary: false, memories: true, mentions: false };
+let graphOpts = { tags: true, diary: false, memories: true, mentions: false, captures: true };
 let graphSel = '';
 let graphCache = { sig: '', nodes: [], edges: [] };
 let gz = { x: 0, y: 0, k: 1 };
@@ -15,11 +15,11 @@ let noteSearch = '';
 
 async function loadNotes() {
   const pages = await kit.hooks.pages();
-  const notes = buildNotes({ pages, diary: all('diary'), memories: all('memory') });
+  const notes = buildNotes({ pages, diary: all('diary'), memories: all('memory'), captures: all('cap') });
   return { notes, pages };
 }
 
-const KIND = { page: 'Page', diary: 'Diary', memory: 'Memory', tag: 'Tag' };
+const KIND = { page: 'Page', diary: 'Diary', memory: 'Memory', cap: 'Capture', tag: 'Tag' };
 
 function chips(tags, manual) {
   return tags.slice(0, 4).map(t => '<span class="tg' + (manual && !manual.includes(t) ? ' auto' : '') + '">#' + esc(t) + '</span>').join('');
@@ -74,7 +74,7 @@ async function noteSheet(id) {
   if (n.kind === 'page' || n.kind === 'memory') {
     h += '<small class="lab">Collections</small><div class="chips">' + (colls.length ? colls.map(c => '<button type="button" data-nact="coll" data-cid="' + c.id + '" class="' + ((c.items || []).some(x => x.t === ref.t && x.id === ref.id) ? 'on' : '') + '">' + esc(c.title) + '</button>').join('') : '<span class="muted">Create a collection in Brain, Collections.</span>') + '</div>';
   }
-  h += '<div class="btnrow">' + (isPage ? '<button class="wide soft" data-nact="open">Open page</button>' : n.kind === 'memory' ? '<button class="wide soft" data-nact="open">Open memory</button>' : '<button class="wide soft" data-nact="open">Open diary entry</button>') + '</div>';
+  h += '<div class="btnrow">' + (isPage ? '<button class="wide soft" data-nact="open">Open page</button>' : n.kind === 'memory' ? '<button class="wide soft" data-nact="open">Open memory</button>' : n.kind === 'cap' ? '<button class="wide soft" data-nact="open">Open in Flow</button>' : '<button class="wide soft" data-nact="open">Open diary entry</button>') + '</div>';
   const s = showSheet(n.title, h, null, null);
   s.onclick = async e => {
     const el = e.target.closest('[data-nact]');
@@ -85,6 +85,7 @@ async function noteSheet(id) {
       closeSheet();
       if (n.kind === 'page') await kit.hooks.openPage(n.ref);
       else if (n.kind === 'memory') { const m = get(n.ref); if (m) memoryForm(m); }
+      else if (n.kind === 'cap') showSub('brain', 'flow');
       else showDiary(n.ref);
       return;
     }
@@ -132,7 +133,7 @@ async function graphPane() {
     graphCache.edges = g.edges;
   }
   const tg = (k, l) => '<button data-act="gopt" data-k="' + k + '" class="' + (graphOpts[k] ? 'on' : '') + '">' + l + '</button>';
-  let h = '<div class="chips tl">' + tg('tags', 'Tags') + tg('memories', 'Memories') + tg('diary', 'Diary') + tg('mentions', 'Mentions') + '</div>';
+  let h = '<div class="chips tl">' + tg('tags', 'Tags') + tg('memories', 'Memories') + tg('diary', 'Diary') + tg('captures', 'Captures') + tg('mentions', 'Mentions') + '</div>';
   if (nodes.length < 2) return h + '<p class="empty big">The graph appears when notes link to each other with [[Title]] or share #tags. Link two notes to see it grow.</p>';
   const pos = new Map(graphCache.nodes.map(n => [n.id, n]));
   const nb = new Set();
