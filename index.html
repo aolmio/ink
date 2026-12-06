@@ -18,6 +18,7 @@
 <header id="bar">
   <button id="bMenu" aria-label="Pages"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
   <div id="title">Inkloom</div>
+  <button id="bLife" aria-label="Life: today, tasks, habits, goals, diary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg><em id="lifeBadge" hidden></em></button>
   <button id="bFind" aria-label="Search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></button>
   <button id="bMode" aria-label="Read or edit"><span class="ic-edit"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span><span class="ic-read"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2Z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7Z"/></svg></span></button>
   <button id="bSync" aria-label="Sync"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.97A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5Z"/></svg></button>
@@ -51,6 +52,7 @@
   <button id="rFit" aria-label="Fit width">Fit</button>
   <button id="rSmall" aria-label="Smaller">A&#8722;</button>
   <button id="rBig" aria-label="Larger">A+</button>
+  <button id="rLinks" aria-label="Links and backlinks"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></button>
   <button id="rView" aria-label="Text view">Aa</button>
   <button id="rTheme" aria-label="Theme"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></svg></button>
 </footer>
@@ -89,7 +91,7 @@
     <div class="card">
       <div class="line"><span>Theme</span><div class="seg" id="segTheme"><button data-v="paper">Paper</button><button data-v="sepia">Sepia</button><button data-v="dark">Dark</button></div></div>
       <div class="line"><span>Open pages at</span><div class="seg" id="segZoom"><button data-v="fit">Fit width</button><button data-v="actual">Actual size</button></div></div>
-      <div class="line"><span>Start in</span><div class="seg" id="segMode"><button data-v="read">Reading</button><button data-v="edit">Editing</button></div></div>
+      <div class="line"><span>Start in</span><div class="seg" id="segMode"><button data-v="read">Reading</button><button data-v="edit">Editing</button><button data-v="life">Today</button></div></div>
       <div class="line"><span>Text view size</span><div class="rng"><input id="rngSize" type="range" min="14" max="40" step="2"><b id="sizeVal"></b></div></div>
       <p class="hint">Actual size shows text the same size as Windows at 100%. Text view reflows typed text and keeps sizes, bold, alignment and line gaps.</p>
     </div>
@@ -118,6 +120,14 @@
   <div class="dhead"><input id="fq" type="search" placeholder="Search all pages" autocomplete="off" spellcheck="false"><button id="fClose" aria-label="Close"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
   <div id="fres"></div>
 </section>
+<section id="life" hidden>
+  <header class="lhead"><button id="lClose" aria-label="Back"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><div id="lTitle">Today</div><span class="lsp"></span></header>
+  <div id="lbody"></div>
+  <button id="lAdd" aria-label="Add"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  <nav id="lnav"></nav>
+</section>
+<div id="lscrim" hidden></div>
+<div id="lsheet" hidden></div>
 <div id="toast"></div>
 <script type="module" src="js/app.js"></script>
 </body>

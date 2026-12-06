@@ -378,6 +378,33 @@ function pageCount(doc, lay) {
   return Math.max(1, Math.floor(Math.max(0, bottom) / (lay.H + 40)) + 1);
 }
 
+export function hasMap(doc) {
+  return !!doc && (doc.Items || []).some(i => i.Map && i.Map.Type);
+}
+
+function hiddenIds(items) {
+  if (!items.some(i => i.Map && i.Map.Collapsed)) return null;
+  const kids = new Map();
+  for (const i of items) {
+    if (i.Map && i.Map.Type === 'mind' && i.Map.Parent && i.Kind !== 'Line' && i.Kind !== 'Arrow') {
+      if (!kids.has(i.Map.Parent)) kids.set(i.Map.Parent, []);
+      kids.get(i.Map.Parent).push(i.Id);
+    }
+  }
+  const hid = new Set();
+  for (const i of items) {
+    if (!(i.Map && i.Map.Collapsed)) continue;
+    const st = [i.Id];
+    while (st.length) {
+      for (const k of kids.get(st.pop()) || []) if (!hid.has(k)) { hid.add(k); st.push(k); }
+    }
+  }
+  for (const i of items) {
+    if ((i.Kind === 'Line' || i.Kind === 'Arrow') && i.Map && ((i.A && hid.has(i.A.Shape)) || (i.B && hid.has(i.B.Shape)))) hid.add(i.Id);
+  }
+  return hid;
+}
+
 export function docBounds(doc) {
   if (!doc) return null;
   const items = doc.Items || [];
@@ -385,7 +412,15 @@ export function docBounds(doc) {
   const lay = pagesOf(doc);
   if (lay) {
     const n = pageCount(doc, lay);
-    return { x: 0, y: 0, w: lay.W, h: n * (lay.H + 40) - 40 };
+    const pg = { x: 0, y: 0, w: lay.W, h: n * (lay.H + 40) - 40 };
+    if (!items.some(i => i.Map)) return pg;
+    let a = pg.x, b = pg.y, c = pg.x + pg.w, d = pg.y + pg.h;
+    for (const it of items) {
+      const r = bbox(it);
+      if (!isFinite(r.x + r.y + r.w + r.h)) continue;
+      a = Math.min(a, r.x); b = Math.min(b, r.y); c = Math.max(c, r.x + r.w); d = Math.max(d, r.y + r.h);
+    }
+    return { x: a, y: b, w: c - a, h: d - b };
   }
   if (!items.length) return null;
   let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
@@ -1053,7 +1088,8 @@ export function render(c, doc, view, w, h, live, redraw) {
   }
   c.translate(view.px, view.py);
   c.scale(view.zoom, view.zoom);
-  for (const it of items) drawItem(c, it, redraw);
+  const hid = hiddenIds(items);
+  for (const it of items) if (!hid || !hid.has(it.Id)) drawItem(c, it, redraw);
   if (live) drawItem(c, live, redraw);
   c.restore();
 }

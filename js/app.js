@@ -4,8 +4,15 @@ import { Drive } from './drive.js';
 import { runSync, nowIso } from './sync.js';
 import { readReturn, hasToken, ensureToken, finishCode, workerOn, workerUrl, setWorkerUrl, everSignedIn, signOut, startSignIn, redirectUri, probeWorker, embedded } from './auth.js';
 import { recognize } from './recog.js';
-import { render, bbox, hit, measure, fitText, docBounds, lum } from './ink.js';
+import { render, bbox, hit, measure, fitText, docBounds, lum, hasMap } from './ink.js';
 import { CONFIG } from './config.js';
+import { initLife } from './life.js';
+import { initLifeUI, openLife, closeLife, lifeOpen } from './lifeui.js';
+import { initJournal } from './journalui.js';
+import { initBrain } from './brainui.js';
+import { initFlow } from './flowui.js';
+import { initLearn } from './learnui.js';
+import { kit } from './lifekit.js';
 import { textOf, plainOf, searchIndex, findItems, appendMarked, matchRanges, appendRanged } from './reader.js';
 
 const $ = id => document.getElementById(id);
@@ -206,6 +213,8 @@ async function openPage(id, opts) {
   $('title').textContent = e.name;
   await store.kvSet('cur', { nb: S.nb, sec: S.sec, page: S.page });
   S.bb = null;
+  if (S.view === 'text' && hasMap(doc)) { S.autoInk = true; showView('ink'); }
+  else if (S.autoInk && !hasMap(doc)) { S.autoInk = false; showView('text'); }
   if (S.mode === 'read') applyZoomMode();
   if (opts && opts.q) { S.q = opts.q; S.hl = findItems(doc, opts.q); }
   if (opts && opts.end && S.view !== 'text') scrollEnd();
@@ -245,7 +254,7 @@ function buildTree() {
     return d;
   };
   for (const nb of kids('', 'nb')) {
-    row('nb', nb.name, [{ label: '+', run: () => addChild(nb, 'sec') }, { label: '⋯', run: () => manage(nb) }]);
+    row('nb', nb.name, [{ label: '+', run: () => addChild(nb, 'sec') }, { label: '⋯', run: () => manage(nb) }]).style.setProperty('--c', nb.color || '#0f766e');
     for (const sc of kids(nb.id, 'sec')) {
       row('sec', sc.name, [{ label: '+', run: () => addChild(sc, 'page') }, { label: '⋯', run: () => manage(sc) }]);
       for (const pg of kids(sc.id, 'page')) {
@@ -1149,7 +1158,16 @@ function renderTextView(end) {
   else if (end) box.scrollTop = box.scrollHeight;
 }
 
+function showView(v) {
+  S.view = v;
+  $('stage').classList.toggle('textview', v === 'text');
+  $('rView').classList.toggle('on', v === 'text');
+  if (v === 'text') renderTextView();
+  else requestAnimationFrame(() => { resize(); clampView(); redraw(); });
+}
+
 function setView(v) {
+  S.autoInk = false;
   S.view = v;
   $('stage').classList.toggle('textview', v === 'text');
   $('rView').classList.toggle('on', v === 'text');
@@ -1306,7 +1324,7 @@ async function runFind() {
 }
 
 function saveSettings() {
-  return store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId, startMode: S.startMode, zoomMode: S.zoomMode, theme: S.theme, view: S.view, textSize: S.textSize });
+  return store.kvSet('settings', { lang: S.lang, color: S.color, width: S.width, clientId: S.clientId, startMode: S.startMode, zoomMode: S.zoomMode, theme: S.theme, view: S.autoInk ? 'text' : S.view, textSize: S.textSize });
 }
 
 
@@ -1354,6 +1372,8 @@ function wire() {
   $('addNb').addEventListener('click', addNotebook);
   $('bGear').addEventListener('click', openSheet);
   $('bFind').addEventListener('click', openFind);
+  $('bLife').addEventListener('click', () => openLife());
+  $('rLinks').addEventListener('click', () => { openLife('brain', 'notes'); kit.hooks.openNote('p:' + S.page); });
   $('fClose').addEventListener('click', closeFind);
   $('fq').addEventListener('input', () => { clearTimeout(findTimer); findTimer = setTimeout(runFind, 220); });
   $('bMode').addEventListener('click', () => setMode(S.mode === 'read' ? 'edit' : 'read'));
@@ -1445,8 +1465,8 @@ async function init() {
     S.color = st.color || S.color;
     S.width = st.width || S.width;
     if (st.clientId && !CONFIG.clientId) S.clientId = st.clientId;
-    S.startMode = st.startMode === 'edit' ? 'edit' : 'read';
-    S.mode = S.startMode;
+    S.startMode = st.startMode === 'edit' || st.startMode === 'life' ? st.startMode : 'read';
+    S.mode = S.startMode === 'edit' ? 'edit' : 'read';
     S.zoomMode = st.zoomMode === 'actual' ? 'actual' : 'fit';
     S.theme = THEMES.includes(st.theme) ? st.theme : 'paper';
     S.view = st.view === 'text' ? 'text' : 'ink';
@@ -1468,6 +1488,56 @@ async function init() {
   const cur = await store.kvGet('cur');
   let id = cur && ent(cur.page) ? cur.page : firstPage();
   await openPage(id);
+  await initLife();
+  initLifeUI({
+    toast: m => toast(m),
+    pages: async () => {
+      const idx = await ensureIndex();
+      return idx.map(p => { const e = ent(p.id); return { id: p.id, title: p.title, path: p.path, text: p.text, tags: (e && e.tags) || [], modified: e ? e.modified : '' }; });
+    },
+    ents: () => S.ents,
+    openPage: async id => { await closeLife(); await openPage(id); },
+    setTags: async (id, tags) => {
+      const e = ent(id);
+      if (!e) return;
+      e.tags = tags;
+      e.modified = nowIso();
+      await store.entPut(e);
+    },
+    createPage: async (title, text) => {
+      const t = nowIso();
+      const nb = kids('', 'nb')[0];
+      if (!nb) return '';
+      let sec = kids(nb.id, 'sec').find(x => x.name === 'Second Brain');
+      if (!sec) {
+        const list = kids(nb.id, 'sec');
+        sec = { id: randomId(10), type: 'sec', parent: nb.id, name: 'Second Brain', color: '#7C3AED', group: '', order: list.length ? list[list.length - 1].order + 1 : 0, level: 0, tags: [], modified: t };
+        await store.entPut(sec);
+      }
+      const sibs = kids(sec.id, 'page');
+      const pg = { id: randomId(10), type: 'page', parent: sec.id, name: (title || 'Untitled').slice(0, 80), color: '', group: '', order: sibs.length ? sibs[sibs.length - 1].order + 1 : 0, level: 0, tags: [], modified: t };
+      const doc = newDoc(pg.name);
+      doc.Items.push({ Id: randomId(8), Kind: 'Text', X: 40, Y: 40, W: 640, H: 44, Text: pg.name, Fill: 'none', Stroke: '#1F2937', StrokeWidth: 0, FontSize: 32 });
+      let y = 110;
+      for (const para of String(text || '').split(/\n{1,}/)) {
+        if (!para.trim()) continue;
+        const h = Math.max(30, Math.ceil(para.length / 38) * 30);
+        doc.Items.push({ Id: randomId(8), Kind: 'Text', X: 40, Y: y, W: 640, H: h, Text: para, Fill: 'none', Stroke: '#1F2937', StrokeWidth: 0, FontSize: 22 });
+        y += h + 14;
+      }
+      await store.entPut(pg);
+      await store.docPut(pg.id, doc);
+      await loadEnts();
+      S.index = null;
+      saveSoon();
+      return pg.id;
+    }
+  });
+  initJournal();
+  initBrain();
+  initFlow();
+  initLearn();
+  if (S.startMode === 'life') openLife('today');
   requestAnimationFrame(loop);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   const resume = sessionStorage.getItem('inkloom.resume') === '1';

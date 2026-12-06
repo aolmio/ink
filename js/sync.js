@@ -1,4 +1,5 @@
 import { deriveKey, seal, open, sha256Hex, toB64, randomId } from './crypto.js';
+import { initLife, lifeRecs, mergeLife, replaceLife } from './life.js';
 
 const CHECK = 'inkloom-ok';
 const ORDER = { nb: 0, sec: 1, page: 2 };
@@ -203,6 +204,40 @@ export async function runSync({ drive, store, pass }) {
   if (manifestDirty || !files['manifest.enc']) {
     const body = JSON.stringify({ v: 1, ents: [...rmap.values()] });
     await putFile('manifest.enc', await seal(key, body));
+  }
+  try {
+    await initLife();
+    const lf = files['life.enc'];
+    const remoteLife = lf ? JSON.parse(await open(key, await drive.get(lf.id))).recs || {} : {};
+    const res = mergeLife(lifeRecs(), remoteLife);
+    if (res.toLocal) { await replaceLife(res.merged); stats.life = true; }
+    if (res.toRemote || !lf) await putFile('life.enc', await seal(key, JSON.stringify({ v: 1, recs: res.merged })));
+    let gotPhoto = false;
+    const live = new Set();
+    for (const r of Object.values(res.merged)) {
+      if (r.kind !== 'memory' || r.del || !r.photo) continue;
+      const name = 'ph-' + r.photo + '.enc';
+      live.add(name);
+      const local = await store.docGet('ph-' + r.photo);
+      const remote = files[name];
+      if (local && local.data && !remote) await putFile(name, await seal(key, JSON.stringify({ d: local.data })));
+      else if (!local && remote) {
+        const t = JSON.parse(await open(key, await drive.get(remote.id)));
+        await store.docPut('ph-' + r.photo, { data: t.d });
+        gotPhoto = true;
+        stats.photos = (stats.photos || 0) + 1;
+      }
+    }
+    for (const name of Object.keys(files)) {
+      if (/^ph-.+\.enc$/.test(name) && !live.has(name)) {
+        try { await drive.remove(files[name].id); } catch (e) { }
+        delete files[name];
+      }
+    }
+    if (gotPhoto) await replaceLife(res.merged);
+  } catch (e) {
+    if (e && (e.code === 'auth' || e.code === 'net')) throw e;
+    stats.lifeError = String(e && e.message || e);
   }
   state.ents = S;
   state.last = nowIso();

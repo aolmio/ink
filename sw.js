@@ -1,4 +1,4 @@
-const CACHE = 'inkloom-v11';
+const CACHE = 'inkloom-v16';
 const FILES = [
   './',
   'index.html',
@@ -10,6 +10,15 @@ const FILES = [
   'js/crypto.js',
   'js/drive.js',
   'js/ink.js',
+  'js/brain.js',
+  'js/brainui.js',
+  'js/flowui.js',
+  'js/learn.js',
+  'js/learnui.js',
+  'js/journalui.js',
+  'js/lifekit.js',
+  'js/life.js',
+  'js/lifeui.js',
   'js/reader.js',
   'js/recog.js',
   'js/store.js',
