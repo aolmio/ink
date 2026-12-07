@@ -13,6 +13,7 @@ import { initBrain } from './brainui.js';
 import { initFlow } from './flowui.js';
 import { initLearn } from './learnui.js';
 import { kit } from './lifekit.js';
+import { pick, ask, sure, palette } from './dialogs.js';
 import { textOf, plainOf, searchIndex, findItems, appendMarked, matchRanges, appendRanged } from './reader.js';
 
 const $ = id => document.getElementById(id);
@@ -219,6 +220,7 @@ async function openPage(id, opts) {
   if (opts && opts.q) { S.q = opts.q; S.hl = findItems(doc, opts.q); }
   if (opts && opts.end && S.view !== 'text') scrollEnd();
   redraw();
+  revealCur();
   buildTree();
   if (S.view === 'text') renderTextView(opts && opts.end);
   else if (S.hl.length) focusHit();
@@ -233,75 +235,215 @@ function firstPage() {
   return '';
 }
 
+const O = { nb: '', sec: '', pg: new Set() };
+const MAXD = 4;
+const NB_COLORS = ['#1D4ED8', '#0F766E', '#7C3AED', '#BE185D', '#C2410C', '#A16207', '#15803D', '#475569'];
+
+function pageTree(secId) {
+  const out = [];
+  const stack = [];
+  for (const p of kids(secId, 'page')) {
+    const lv = Math.max(0, p.level | 0);
+    while (stack.length && stack[stack.length - 1].lv >= lv) stack.pop();
+    const parent = stack.length ? stack[stack.length - 1].node : null;
+    const node = { p, depth: Math.min(stack.length, MAXD), parent, kids: 0 };
+    if (parent) parent.kids++;
+    out.push(node);
+    stack.push({ lv, node });
+  }
+  return out;
+}
+
+function subEnd(nodes, i) {
+  let j = i + 1;
+  while (j < nodes.length && nodes[j].depth > nodes[i].depth) j++;
+  return j;
+}
+
+function revealCur() {
+  const e = ent(S.page);
+  const sec = e ? ent(e.parent) : null;
+  if (!sec) return;
+  O.nb = sec.parent;
+  O.sec = sec.id;
+  const nodes = pageTree(sec.id);
+  const me = nodes.find(n => n.p.id === e.id);
+  for (let n = me && me.parent; n; n = n.parent) O.pg.add(n.p.id);
+}
+
+function svgChev() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const s = document.createElementNS(ns, 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', 'M9 5l7 7-7 7');
+  s.appendChild(p);
+  return s;
+}
+
 function buildTree() {
   const root = $('tree');
   root.textContent = '';
-  const row = (cls, text, actions) => {
+  const cur = ent(S.page);
+  const curSec = cur ? ent(cur.parent) : null;
+  const curNb = curSec ? ent(curSec.parent) : null;
+  if (cur && curSec && curNb) {
+    const nodes = pageTree(curSec.id);
+    const chain = [];
+    for (let n = nodes.find(x => x.p.id === cur.id); n; n = n.parent) chain.unshift(n.p.name);
+    const c = document.createElement('div');
+    c.className = 'crumb';
+    c.textContent = [curNb.name, curSec.name].concat(chain).join('  ›  ');
+    root.appendChild(c);
+  }
+  const mk = (cls, text, onTap, onMenu, count, hasKids, isOpen) => {
     const d = document.createElement('div');
-    d.className = cls;
-    const t = document.createElement('span');
-    t.className = 't';
-    t.textContent = text;
-    d.appendChild(t);
-    for (const a of actions || []) {
+    d.className = cls + (isOpen ? ' open' : '');
+    const ch = document.createElement('span');
+    ch.className = 'chev' + (hasKids === false ? ' none' : '');
+    if (hasKids !== false) ch.appendChild(svgChev());
+    d.appendChild(ch);
+    return { d, ch, finish() {
+      const t = document.createElement('span');
+      t.className = 't';
+      t.textContent = text;
+      d.appendChild(t);
+      if (count != null) {
+        const n = document.createElement('span');
+        n.className = 'cnt';
+        n.textContent = count;
+        d.appendChild(n);
+      }
       const b = document.createElement('button');
       b.className = 'tree-btn';
-      b.textContent = a.label;
-      b.addEventListener('click', ev => { ev.stopPropagation(); a.run(); });
+      b.setAttribute('aria-label', 'Options');
+      b.textContent = '⋯';
+      b.addEventListener('click', ev => { ev.stopPropagation(); onMenu(); });
       d.appendChild(b);
-    }
-    root.appendChild(d);
-    return d;
+      d.addEventListener('click', onTap);
+      return d;
+    } };
   };
   for (const nb of kids('', 'nb')) {
-    row('nb', nb.name, [{ label: '+', run: () => addChild(nb, 'sec') }, { label: '⋯', run: () => manage(nb) }]).style.setProperty('--c', nb.color || '#0f766e');
-    for (const sc of kids(nb.id, 'sec')) {
-      row('sec', sc.name, [{ label: '+', run: () => addChild(sc, 'page') }, { label: '⋯', run: () => manage(sc) }]);
-      for (const pg of kids(sc.id, 'page')) {
-        const d = row('pg' + (pg.id === S.page ? ' cur' : ''), pg.name, [{ label: '⋯', run: () => manage(pg) }]);
-        if (pg.dev === 'win' || pg.dev === 'pwa') {
+    const secs = kids(nb.id, 'sec');
+    const isOpen = O.nb === nb.id;
+    const r = mk('nb', nb.name, () => { O.nb = isOpen ? '' : nb.id; if (!isOpen) { const c2 = ent(S.sec); O.sec = c2 && c2.parent === nb.id ? c2.id : (secs[0] ? secs[0].id : ''); } buildTree(); }, () => menuFor(nb), secs.length, true, isOpen);
+    const row = r.finish();
+    row.style.setProperty('--c', nb.color || '#0f766e');
+    root.appendChild(row);
+    if (!isOpen) continue;
+    for (const sc of secs) {
+      const sOpen = O.sec === sc.id;
+      const pgs = kids(sc.id, 'page');
+      const sr = mk('sec', sc.name, () => { O.sec = sOpen ? '' : sc.id; buildTree(); }, () => menuFor(sc), pgs.length, true, sOpen).finish();
+      sr.style.setProperty('--sc', sc.color || '#0F766E');
+      const sw = document.createElement('span');
+      sw.className = 'sw';
+      sr.insertBefore(sw, sr.children[1]);
+      root.appendChild(sr);
+      if (!sOpen) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'pages';
+      const nodes = pageTree(sc.id);
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        let hidden = false;
+        for (let a = n.parent; a; a = a.parent) if (!O.pg.has(a.p.id)) hidden = true;
+        if (hidden) continue;
+        const pOpen = O.pg.has(n.p.id);
+        const pr = mk('pg' + (n.depth ? ' sub' : '') + (n.p.id === S.page ? ' cur' : ''), n.p.name, async () => { closeDrawer(); await openPage(n.p.id); }, () => menuFor(n.p, nodes), n.kids ? n.kids : null, n.kids > 0, pOpen);
+        const d = pr.finish();
+        for (let g = 0; g < n.depth; g++) {
+          const gd = document.createElement('i');
+          gd.className = 'gd';
+          d.insertBefore(gd, d.firstChild);
+        }
+        if (n.kids > 0) pr.ch.addEventListener('click', ev => { ev.stopPropagation(); if (O.pg.has(n.p.id)) O.pg.delete(n.p.id); else O.pg.add(n.p.id); buildTree(); });
+        if (n.p.dev === 'win' || n.p.dev === 'pwa') {
           const bd = document.createElement('span');
           bd.className = 'dev';
-          bd.textContent = pg.dev === 'win' ? 'Windows' : 'iPhone';
-          d.insertBefore(bd, d.children[1] || null);
+          bd.textContent = n.p.dev === 'win' ? 'Windows' : 'iPhone';
+          d.insertBefore(bd, d.querySelector('.cnt') || d.querySelector('.tree-btn'));
         }
-        d.addEventListener('click', async () => { closeDrawer(); await openPage(pg.id); });
+        wrap.appendChild(d);
       }
+      root.appendChild(wrap);
     }
   }
   updateReader();
 }
 
-async function addChild(parent, type) {
-  const label = type === 'sec' ? 'Section name' : 'Page name';
-  const name = prompt(label, type === 'sec' ? 'New section' : 'Untitled page');
-  if (!name) return;
+function newEnt(type, parent, name, extra) {
+  return Object.assign({ id: randomId(10), type, parent, name, color: '', group: '', order: 0, level: 0, tags: [], modified: nowIso() }, extra || {});
+}
+
+async function writeOrder(items) {
   const t = nowIso();
-  const siblings = kids(parent.id, type);
-  const e = { id: randomId(10), type, parent: parent.id, name: name.trim(), color: type === 'sec' ? '#0F766E' : '', group: '', order: siblings.length ? siblings[siblings.length - 1].order + 1 : 0, level: 0, tags: [], modified: t };
-  await store.entPut(e);
-  if (type === 'page') await store.docPut(e.id, newDoc(e.name));
-  if (type === 'sec') {
-    const p = { id: randomId(10), type: 'page', parent: e.id, name: 'Untitled page', color: '', group: '', order: 0, level: 0, tags: [], modified: t };
-    await store.entPut(p);
-    await store.docPut(p.id, newDoc(p.name));
+  for (let i = 0; i < items.length; i++) {
+    const p = items[i].p;
+    const lv = items[i].depth;
+    if ((p.order | 0) !== i || (p.level | 0) !== lv) {
+      p.order = i;
+      p.level = lv;
+      p.modified = t;
+      await store.entPut(p);
+    }
   }
+}
+
+async function addPage(sec, nodes, after, depth, label) {
+  const name = await ask(label, 'Untitled page', { ok: 'Create' });
+  if (!name) return;
+  const flat = (nodes || pageTree(sec.id)).map(n => ({ p: n.p, depth: n.depth }));
+  let at = flat.length;
+  if (after) {
+    const full = nodes || pageTree(sec.id);
+    const i = full.findIndex(n => n.p.id === after.id);
+    at = subEnd(full, i);
+  }
+  const e = newEnt('page', sec.id, name, { order: at, level: depth });
+  flat.splice(at, 0, { p: e, depth });
+  await store.entPut(e);
+  await store.docPut(e.id, newDoc(e.name));
+  await writeOrder(flat);
   await loadEnts();
-  if (type === 'page') { closeDrawer(); await openPage(e.id); } else buildTree();
+  if (after) O.pg.add(after.id);
+  O.sec = sec.id;
+  O.nb = sec.parent;
+  closeDrawer();
+  await openPage(e.id);
+  saveSoon();
+}
+
+async function addSection(nb) {
+  const name = await ask('New section', 'Notes', { ok: 'Create' });
+  if (!name) return;
+  const list = kids(nb.id, 'sec');
+  const sc = newEnt('sec', nb.id, name, { color: '#0F766E', order: list.length ? list[list.length - 1].order + 1 : 0 });
+  const pg = newEnt('page', sc.id, 'Untitled page');
+  await store.entPut(sc);
+  await store.entPut(pg);
+  await store.docPut(pg.id, newDoc(pg.name));
+  await loadEnts();
+  O.nb = nb.id;
+  O.sec = sc.id;
+  closeDrawer();
+  await openPage(pg.id);
   saveSoon();
 }
 
 async function addNotebook() {
-  const name = prompt('Notebook name', 'New notebook');
+  const name = await ask('New notebook', 'New notebook', { ok: 'Create' });
   if (!name) return;
-  const t = nowIso();
   const list = kids('', 'nb');
-  const nb = { id: randomId(10), type: 'nb', parent: '', name: name.trim(), color: '#1D4ED8', group: '', order: list.length ? list[list.length - 1].order + 1 : 0, level: 0, tags: [], modified: t };
-  const sc = { id: randomId(10), type: 'sec', parent: nb.id, name: 'Notes', color: '#0F766E', group: '', order: 0, level: 0, tags: [], modified: t };
-  const pg = { id: randomId(10), type: 'page', parent: sc.id, name: 'Untitled page', color: '', group: '', order: 0, level: 0, tags: [], modified: t };
+  const nb = newEnt('nb', '', name, { color: '#1D4ED8', order: list.length ? list[list.length - 1].order + 1 : 0 });
+  const sc = newEnt('sec', nb.id, 'Notes', { color: '#0F766E' });
+  const pg = newEnt('page', sc.id, 'Untitled page');
   for (const e of [nb, sc, pg]) await store.entPut(e);
   await store.docPut(pg.id, newDoc(pg.name));
   await loadEnts();
+  O.nb = nb.id;
+  O.sec = sc.id;
   closeDrawer();
   await openPage(pg.id);
   saveSoon();
@@ -313,35 +455,154 @@ async function descendants(e) {
   return out;
 }
 
-async function manage(e) {
-  const choice = prompt('Type R to rename or D to delete "' + e.name + '"', 'R');
-  if (!choice) return;
-  const c = choice.trim().toLowerCase();
-  if (c === 'r') {
-    const n = prompt('New name', e.name);
-    if (!n) return;
-    e.name = n.trim();
-    e.modified = nowIso();
-    await store.entPut(e);
-    if (e.id === S.page) $('title').textContent = e.name;
-  } else if (c === 'd') {
-    if (!confirm('Delete "' + e.name + '" and everything in it?')) return;
-    const all = await descendants(e);
-    for (const x of all) {
-      await store.entDel(x.id);
-      if (x.type === 'page') await store.docDel(x.id);
-    }
-    await loadEnts();
-    if (!ent(S.page)) {
-      let id = firstPage();
-      if (!id) { await seed(); await loadEnts(); id = firstPage(); }
-      S.page = '';
-      await openPage(id);
-    }
-  } else return;
+async function afterDelete() {
+  await loadEnts();
+  if (!ent(S.page)) {
+    let id = firstPage();
+    if (!id) { await seed(); await loadEnts(); id = firstPage(); }
+    S.page = '';
+    await openPage(id);
+  }
   await loadEnts();
   buildTree();
   saveSoon();
+}
+
+async function rename(e) {
+  const n = await ask('Rename ' + (e.type === 'nb' ? 'notebook' : e.type === 'sec' ? 'section' : 'page'), e.name);
+  if (!n) return;
+  e.name = n;
+  e.modified = nowIso();
+  await store.entPut(e);
+  if (e.id === S.page) $('title').textContent = e.name;
+  await loadEnts();
+  buildTree();
+  saveSoon();
+}
+
+async function moveSibling(e, dir) {
+  const list = kids(e.parent, e.type);
+  const i = list.findIndex(x => x.id === e.id);
+  const j = i + dir;
+  if (j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+  const t = nowIso();
+  for (let k = 0; k < list.length; k++) {
+    if ((list[k].order | 0) !== k) { list[k].order = k; list[k].modified = t; await store.entPut(list[k]); }
+  }
+  await loadEnts();
+  buildTree();
+  saveSoon();
+}
+
+async function reshape(sec, fn) {
+  const nodes = pageTree(sec.id);
+  const items = nodes.map(n => ({ p: n.p, depth: n.depth }));
+  fn(nodes, items);
+  await writeOrder(items);
+  await loadEnts();
+  buildTree();
+  saveSoon();
+}
+
+async function removeIt(e, count) {
+  const extra = count > 1 ? ' and ' + (count - 1) + (e.type === 'page' ? ' subpage' : ' item') + (count > 2 ? 's' : '') : '';
+  const ok = await sure('Delete “' + e.name + '”?', 'This removes it' + extra + ' on every synced device.', 'Delete');
+  if (!ok) return;
+  let all;
+  if (e.type === 'page') {
+    const nodes = pageTree(e.parent);
+    const i = nodes.findIndex(n => n.p.id === e.id);
+    all = nodes.slice(i, subEnd(nodes, i)).map(n => n.p);
+  } else all = await descendants(e);
+  for (const x of all) {
+    await store.entDel(x.id);
+    if (x.type === 'page') await store.docDel(x.id);
+  }
+  await afterDelete();
+}
+
+async function menuFor(e, nodes) {
+  const items = [{ label: 'Rename', value: 'ren', icon: '✎' }];
+  let ctx = null;
+  if (e.type === 'nb') {
+    items.push({ label: 'New section', value: 'sec', icon: '＋' }, { label: 'Colour', value: 'col', icon: '●' });
+  } else if (e.type === 'sec') {
+    items.push({ label: 'New page', value: 'pg', icon: '＋' });
+  } else {
+    const all = nodes || pageTree(e.parent);
+    const i = all.findIndex(n => n.p.id === e.id);
+    ctx = { all, i, n: all[i] };
+    if (ctx.n.depth < MAXD) items.push({ label: 'New subpage inside', value: 'sub', icon: '↳' });
+    items.push({ label: 'New page below', value: 'sib', icon: '＋' });
+    items.push({ sep: true });
+    if (i > 0 && all[i - 1].depth >= ctx.n.depth && ctx.n.depth < MAXD) items.push({ label: 'Make subpage of the page above', value: 'in', icon: '→' });
+    if (ctx.n.depth > 0) items.push({ label: 'Move out one level', value: 'out', icon: '←' });
+  }
+  items.push({ sep: true }, { label: 'Move up', value: 'up', icon: '↑' }, { label: 'Move down', value: 'down', icon: '↓' }, { sep: true }, { label: 'Delete', value: 'del', danger: true, icon: '🗑' });
+  const what = await pick(e.name, items);
+  if (!what) return;
+  const sec = e.type === 'page' ? ent(e.parent) : null;
+  if (what === 'ren') return rename(e);
+  if (what === 'sec') return addSection(e);
+  if (what === 'col') {
+    const c = await palette('Notebook colour', NB_COLORS, e.color);
+    if (!c) return;
+    e.color = c;
+    e.modified = nowIso();
+    await store.entPut(e);
+    await loadEnts();
+    buildTree();
+    saveSoon();
+    return;
+  }
+  if (what === 'pg') return addPage(e, null, null, 0, 'New page');
+  if (what === 'sub') return addPage(sec, ctx.all, e, ctx.n.depth + 1, 'New subpage');
+  if (what === 'sib') return addPage(sec, ctx.all, e, ctx.n.depth, 'New page');
+  if (what === 'del') {
+    if (e.type === 'page') return removeIt(e, subEnd(ctx.all, ctx.i) - ctx.i);
+    return removeIt(e, (await descendants(e)).length);
+  }
+  if (what === 'up' || what === 'down') {
+    if (e.type !== 'page') return moveSibling(e, what === 'up' ? -1 : 1);
+    return reshape(sec, (nodes2, items2) => {
+      const i = ctx.i;
+      const end = subEnd(nodes2, i);
+      const d = nodes2[i].depth;
+      if (what === 'up') {
+        let k = i - 1;
+        while (k >= 0 && nodes2[k].depth > d) k--;
+        if (k < 0 || nodes2[k].depth < d) return;
+        const block = items2.splice(i, end - i);
+        items2.splice(k, 0, ...block);
+      } else {
+        if (end >= nodes2.length || nodes2[end].depth !== d) return;
+        const e2 = subEnd(nodes2, end);
+        const block = items2.splice(i, end - i);
+        items2.splice(e2 - block.length, 0, ...block);
+      }
+    });
+  }
+  if (what === 'in' || what === 'out') {
+    return reshape(sec, (nodes2, items2) => {
+      const i = ctx.i;
+      const end = subEnd(nodes2, i);
+      const delta = what === 'in' ? 1 : -1;
+      if (what === 'in') {
+        for (let k = i; k < end; k++) items2[k].depth += 1;
+        const pp = nodes2[i - 1];
+        for (let a = pp; a; a = a.parent) O.pg.add(a.p.id);
+        return;
+      }
+      const par = nodes2[i].parent;
+      const pi = nodes2.indexOf(par);
+      const block = items2.splice(i, end - i);
+      for (const b of block) b.depth += delta;
+      let at = pi + 1;
+      while (at < items2.length && items2[at].depth > nodes2[pi].depth) at++;
+      items2.splice(at, 0, ...block);
+    });
+  }
 }
 
 function openDrawer() { buildTree(); $('drawer').hidden = false; $('shade').hidden = false; }
@@ -865,13 +1126,13 @@ cv.addEventListener('wheel', e => {
   if (!reading()) saveSoon();
 }, { passive: false });
 
-function tapHand(p) {
+async function tapHand(p) {
   const w = toWorld(p.x, p.y);
   for (let i = S.doc.Items.length - 1; i >= 0; i--) {
     const it = S.doc.Items[i];
     if (it.Kind !== 'Text') continue;
     if (!hit(it, w.X, w.Y, 4)) continue;
-    const t = prompt('Edit text', it.Text);
+    const t = await ask('Edit text', it.Text, { multiline: true, empty: true, hint: 'Leave empty to delete this text' });
     if (t === null) return;
     pushUndo();
     if (t === '') S.doc.Items.splice(i, 1);
@@ -882,8 +1143,8 @@ function tapHand(p) {
   }
 }
 
-function addTextAt(p) {
-  const t = prompt('Text', '');
+async function addTextAt(p) {
+  const t = await ask('Add text', '', { multiline: true, ok: 'Add' });
   if (!t) return;
   const w = toWorld(p.x, p.y);
   pushUndo();
