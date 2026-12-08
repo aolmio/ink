@@ -36,6 +36,15 @@ export const store = {
   entPut: e => run('ents', 'readwrite', s => s.put(e)),
   entDel: id => run('ents', 'readwrite', s => s.delete(id)),
   docGet: id => run('docs', 'readonly', s => s.get(id)),
-  docPut: (id, d) => run('docs', 'readwrite', s => s.put(d, id)),
-  docDel: id => run('docs', 'readwrite', s => s.delete(id))
+  docPut: (id, d) => db().then(x => new Promise((resolve, reject) => {
+    const t = x.transaction(['docs', 'kv'], 'readwrite');
+    t.objectStore('docs').put(d, id);
+    t.objectStore('kv').put(Date.now().toString(36) + Math.random().toString(36).slice(2, 7), 'rev:' + id);
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  })),
+  docDel: id => run('docs', 'readwrite', s => s.delete(id)),
+  docHas: id => run('docs', 'readonly', s => s.count(id)).then(n => n > 0),
+  docRev: id => run('kv', 'readonly', s => s.get('rev:' + id))
 };

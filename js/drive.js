@@ -67,20 +67,25 @@ export class Drive {
       bytes,
       '\r\n--' + boundary + '--'
     ]);
-    const r = await this.call(UPLOAD + '/files?uploadType=multipart&fields=id', {
+    const r = await this.call(UPLOAD + '/files?uploadType=multipart&fields=id,modifiedTime', {
       method: 'POST',
       headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
       body
     });
-    return (await r.json()).id;
+    const j = await r.json();
+    this.lastModified = j.modifiedTime || '';
+    return j.id;
   }
 
   async update(id, bytes) {
-    await this.call(UPLOAD + '/files/' + id + '?uploadType=media', {
+    const r = await this.call(UPLOAD + '/files/' + id + '?uploadType=media&fields=modifiedTime', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: new Blob([bytes])
     });
+    let t = '';
+    try { t = (await r.json()).modifiedTime || ''; } catch (e) { t = ''; }
+    this.lastModified = t;
   }
 
   async remove(id) {

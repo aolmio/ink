@@ -45,3 +45,11 @@ Open Settings in Inkloom, paste the Worker address into "Sign-in service address
 - The iPhone stores only an encrypted blob. Without your Worker it is useless.
 - Sign out in settings also revokes the token at Google.
 - Windows is separate and already stays signed in.
+
+## If sign-in or sync fails
+
+1. Open your worker address in a browser. It should show `"ok":true` and `"missing":[]`. If it lists missing names, run `wrangler secret put GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `SESSION_KEY` for each, then `wrangler deploy`.
+2. `ALLOWED_ORIGIN` in `wrangler.toml` must be only the site address, for example `https://yourname.github.io`. No path, no trailing slash. Several addresses can be separated with commas. Redeploy after changing it.
+3. In Google Cloud, the OAuth client must be a Web application with the PWA address (for example `https://yourname.github.io/inkloom/`) as an authorized redirect URI.
+4. On the Google consent screen tick the Google Drive box before pressing Continue.
+5. In the PWA open Settings, Advanced and troubleshooting, press Test connection and read the result.

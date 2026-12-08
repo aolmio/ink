@@ -1,13 +1,16 @@
 import { store } from './store.js';
 import { randomId, seal, open, toB64, fromB64 } from './crypto.js';
 import { Drive } from './drive.js';
-import { runSync, nowIso } from './sync.js';
+import { runSync, nowIso, pendingCount } from './sync.js';
+import { searchRecords } from './lifesearch.js';
+import { memoryForm } from './journalui.js';
+import { capSheet } from './flowui.js';
 import { readReturn, hasToken, ensureToken, finishCode, workerOn, workerUrl, setWorkerUrl, everSignedIn, signOut, startSignIn, redirectUri, probeWorker, embedded } from './auth.js';
 import { recognize } from './recog.js';
 import { render, bbox, hit, measure, fitText, docBounds, lum, hasMap } from './ink.js';
 import { CONFIG } from './config.js';
-import { initLife } from './life.js';
-import { initLifeUI, openLife, closeLife, lifeOpen } from './lifeui.js';
+import { initLife, lifeRecs, replaceLife, mergeLife } from './life.js';
+import { initLifeUI, openLife, closeLife, lifeOpen, showDiary } from './lifeui.js';
 import { initJournal } from './journalui.js';
 import { initBrain } from './brainui.js';
 import { initFlow } from './flowui.js';
@@ -159,6 +162,7 @@ async function saveNow() {
   }
   await store.docPut(S.page, S.doc);
   await store.kvSet('cur', { nb: S.nb, sec: S.sec, page: S.page });
+  refreshPending();
 }
 
 function saveSoon() {
@@ -669,12 +673,61 @@ async function updateSyncInfo() {
   const parts = [];
   parts.push(key ? 'Passphrase saved on this device' : 'Passphrase not entered yet');
   parts.push(st && st.last ? 'Last sync ' + new Date(st.last).toLocaleString() : 'Never synced');
+  const ls = st && st.lastStats;
+  if (ls) parts.push(statsText(ls));
+  const pc = await pendingCount(store).catch(() => 0);
+  if (pc) parts.push(pc + ' waiting to upload');
   $('sLast').textContent = parts.join(' \u00B7 ');
+  const lb = await store.kvGet('lastBackup');
+  const bl = $('sBackup');
+  if (bl) bl.textContent = lb ? 'Last backup ' + ago(lb) + (Date.now() - lb > 30 * 864e5 ? '. Time for a new one.' : '') : 'No backup made yet. Export one to keep a copy outside Drive.';
   $('sErr').hidden = !lastSyncError;
   $('sErr').textContent = lastSyncError;
 }
 
 let lastSyncError = '';
+
+function ago(t) {
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (m < 1) return 'just now';
+  if (m < 60) return m + ' min ago';
+  const h = Math.round(m / 60);
+  if (h < 24) return h + ' h ago';
+  return Math.round(h / 24) + ' d ago';
+}
+
+function statsText(x) {
+  const b = [];
+  if (x.up) b.push(x.up + ' sent');
+  if (x.down) b.push(x.down + ' received');
+  if (x.removed) b.push(x.removed + ' removed');
+  if (x.conflicts) b.push(x.conflicts + ' conflict copy');
+  return b.length ? b.join(', ') : 'nothing changed';
+}
+
+let pendTimer = 0;
+function refreshPending() {
+  clearTimeout(pendTimer);
+  pendTimer = setTimeout(async () => {
+    const n = await pendingCount(store).catch(() => 0);
+    $('bSync').classList.toggle('pend', n > 0 && hasToken());
+    $('bSync').dataset.pend = n;
+  }, 600);
+}
+
+async function syncSheet() {
+  const st = await store.kvGet('sync');
+  const n = await pendingCount(store).catch(() => 0);
+  const bits = [];
+  if (!hasToken()) bits.push(everSignedIn() ? 'Sign-in expired' : 'Not signed in');
+  bits.push(st && st.last ? 'Last synced ' + ago(new Date(st.last).getTime()) : 'Never synced');
+  if (st && st.lastStats) bits.push('Last result: ' + statsText(st.lastStats));
+  bits.push(n ? n + ' change(s) waiting to upload' : 'Nothing waiting');
+  if (lastSyncError) bits.push('Problem: ' + lastSyncError);
+  const c = await pick('Sync', [{ label: 'Sync now', value: 'now', icon: '\u21BB' }, { label: 'Sync settings', value: 'set', icon: '\u2699' }], bits.join('\n'));
+  if (c === 'now') doSync(true);
+  else if (c === 'set') openSheet();
+}
 
 async function testConnection() {
   const box = $('diag');
@@ -780,6 +833,7 @@ async function doSync(manual) {
   } finally {
     S.syncing = false;
     updateSyncInfo();
+    refreshPending();
   }
 }
 
@@ -788,14 +842,17 @@ async function exportBackup() {
   const ents = await store.entsAll();
   const docs = {};
   for (const e of ents) if (e.type === 'page') docs[e.id] = await store.docGet(e.id);
-  const payload = JSON.stringify({ v: 1, ents, docs });
+  const life = lifeRecs();
+  const photos = {};
+  for (const r of Object.values(life)) if (r.kind === 'memory' && !r.del && r.photo) { const d = await store.docGet('ph-' + r.photo); if (d) photos[r.photo] = d; }
+  const payload = JSON.stringify({ v: 2, ents, docs, life, photos });
   const kk = await store.kvGet('key');
   let text = payload;
   if (kk) text = JSON.stringify({ enc: true, salt: kk.salt, data: toB64(await seal(kk.key, payload)) });
   const name = 'inkloom-backup-' + new Date().toISOString().slice(0, 10) + '.inkbackup';
   const file = new File([text], name, { type: 'application/json' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file], title: name }); await store.kvSet('lastBackup', Date.now()); updateSyncInfo(); return; } catch (e) { if (e && e.name === 'AbortError') return; }
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(file);
@@ -803,6 +860,8 @@ async function exportBackup() {
   document.body.appendChild(a);
   a.click();
   a.remove();
+  await store.kvSet('lastBackup', Date.now());
+  updateSyncInfo();
 }
 
 async function importBackup(file) {
@@ -821,6 +880,12 @@ async function importBackup(file) {
     if (e.type === 'page' && j.docs && j.docs[e.id]) await store.docPut(e.id, j.docs[e.id]);
     n++;
   }
+  if (Array.isArray(j.life)) {
+    const m = mergeLife(lifeRecs(), j.life);
+    await replaceLife(m.merged);
+    n += Object.keys(j.life).length;
+  }
+  if (j.photos) for (const k of Object.keys(j.photos)) if (!(await store.docHas('ph-' + k))) await store.docPut('ph-' + k, j.photos[k]);
   await loadEnts();
   const cur = ent(S.page);
   if (cur && j.docs && j.docs[S.page]) { S.page = ''; await openPage(cur.id); } else buildTree();
@@ -1550,6 +1615,39 @@ function closeFind() {
   if ($('drawer').hidden && $('sheet').hidden) $('shade').hidden = true;
 }
 
+function hitRow(box, title, small, snippet, q, onTap) {
+  const d = document.createElement('div');
+  d.className = 'hit';
+  const t = document.createElement('b');
+  t.textContent = title || 'Untitled';
+  const sm = document.createElement('small');
+  sm.textContent = small;
+  d.appendChild(t);
+  d.appendChild(sm);
+  if (snippet) {
+    const sp = document.createElement('span');
+    appendMarked(sp, snippet, q);
+    d.appendChild(sp);
+  }
+  d.addEventListener('click', onTap);
+  box.appendChild(d);
+}
+
+function groupHead(box, text) {
+  const h = document.createElement('div');
+  h.className = 'ghead';
+  h.textContent = text;
+  box.appendChild(h);
+}
+
+async function openLifeHit(r) {
+  closeFind();
+  if (r.kind === 'diary') { openLife('journal', 'diary'); showDiary(r.rec.date); }
+  else if (r.kind === 'memory') { openLife('journal', 'memories'); memoryForm(r.rec); }
+  else if (r.kind === 'cap') { openLife('brain', 'flow'); capSheet(r.rec, 'capture', false); }
+  else openLife(r.tab, r.sub);
+}
+
 async function runFind() {
   const q = $('fq').value.trim();
   const box = $('fres');
@@ -1557,30 +1655,23 @@ async function runFind() {
   if (!q) return;
   const idx = await ensureIndex();
   if ($('fq').value.trim() !== q) return;
+  await initLife();
   const res = searchIndex(idx, q, 60);
-  if (!res.length) {
+  const lres = searchRecords(Object.values(lifeRecs()), q, 40);
+  if (!res.length && !lres.length) {
     const d = document.createElement('div');
     d.className = 'none';
-    d.textContent = 'No pages match.';
+    d.textContent = 'Nothing found.';
     box.appendChild(d);
     return;
   }
-  for (const r of res) {
-    const d = document.createElement('div');
-    d.className = 'hit';
-    const t = document.createElement('b');
-    t.textContent = r.title || 'Untitled';
-    const sm = document.createElement('small');
-    sm.textContent = r.path + (r.count ? '  ·  ' + r.count + (r.count === 1 ? ' match' : ' matches') : '');
-    d.appendChild(t);
-    d.appendChild(sm);
-    if (r.snippet) {
-      const sp = document.createElement('span');
-      appendMarked(sp, r.snippet, q);
-      d.appendChild(sp);
-    }
-    d.addEventListener('click', async () => { closeFind(); await openPage(r.id, { q }); });
-    box.appendChild(d);
+  if (res.length) {
+    if (lres.length) groupHead(box, 'Pages');
+    for (const r of res) hitRow(box, r.title, r.path + (r.count ? '  \u00B7  ' + r.count + (r.count === 1 ? ' match' : ' matches') : ''), r.snippet, q, async () => { closeFind(); await openPage(r.id, { q }); });
+  }
+  if (lres.length) {
+    groupHead(box, 'Second Brain');
+    for (const r of lres) hitRow(box, r.title, r.label + (r.date ? '  \u00B7  ' + r.date : ''), r.snippet, q, () => openLifeHit(r));
   }
 }
 
@@ -1646,7 +1737,7 @@ function wire() {
   $('rView').addEventListener('click', () => setView(S.view === 'text' ? 'ink' : 'text'));
   $('rTheme').addEventListener('click', cycleTheme);
   $('sClose').addEventListener('click', closeSheet);
-  $('bSync').addEventListener('click', () => doSync(true));
+  $('bSync').addEventListener('click', () => syncSheet());
   $('sSave').addEventListener('click', saveAndSync);
   $('sNow').addEventListener('click', saveAndSync);
   $('bTest').addEventListener('click', testConnection);
@@ -1750,6 +1841,7 @@ async function init() {
   let id = cur && ent(cur.page) ? cur.page : firstPage();
   await openPage(id);
   await initLife();
+  refreshPending();
   initLifeUI({
     toast: m => toast(m),
     pages: async () => {

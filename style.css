@@ -508,3 +508,7 @@ textarea.dinput { min-height: 120px; resize: vertical; }
 .dsw { display: flex; gap: 14px; flex-wrap: wrap; padding: 6px 8px 14px; }
 .dsw button { width: 40px; height: 40px; border-radius: 50%; border: 3px solid transparent; }
 .dsw button.on { border-color: var(--ink); }
+#fres .ghead { padding: 12px 12px 4px; color: var(--mute); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+
+#bSync.pend::after { content: ''; position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+#bSync { position: relative; }

@@ -36,14 +36,22 @@ async function unseal(env, blob) {
   return new TextDecoder().decode(pt);
 }
 
+function allowedList(env) {
+  return String(env.ALLOWED_ORIGIN || '').split(',').map(x => x.trim()).filter(Boolean).map(x => {
+    try { return new URL(x).origin; } catch (e) { return x.replace(/\/+$/, ''); }
+  });
+}
+
 function cors(env, req) {
   const origin = req.headers.get('Origin') || '';
-  const allowed = String(env.ALLOWED_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean);
+  const allowed = allowedList(env);
   const ok = allowed.includes(origin);
   return {
     ok,
+    origin,
+    allowed,
     headers: {
-      'Access-Control-Allow-Origin': ok ? origin : allowed[0] || 'null',
+      'Access-Control-Allow-Origin': origin || '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
       'Access-Control-Max-Age': '86400',
@@ -69,8 +77,10 @@ export default {
     const c = cors(env, req);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: c.headers });
     const url = new URL(req.url);
-    if (url.pathname === '/') return json({ name: 'inkloom-auth', ok: true }, 200, c.headers);
-    if (!c.ok) return json({ error: 'origin_not_allowed' }, 403, c.headers);
+    const missing = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'SESSION_KEY'].filter(k => !env[k]);
+    if (url.pathname === '/') return json({ name: 'inkloom-auth', ok: missing.length === 0, missing, allowedOrigins: c.allowed.length, originAllowed: c.ok }, 200, c.headers);
+    if (!c.ok) return json({ error: 'origin_not_allowed', detail: 'Set ALLOWED_ORIGIN to ' + (c.origin || 'your app address, for example https://yourname.github.io') + ' (no path, no trailing slash) and redeploy.' }, 403, c.headers);
+    if (missing.length) return json({ error: 'not_configured', detail: 'The service is missing: ' + missing.join(', ') + '. Add them with wrangler secret put.' }, 500, c.headers);
     try {
       if (url.pathname === '/config' && req.method === 'GET') {
         return json({ clientId: env.GOOGLE_CLIENT_ID }, 200, c.headers);
@@ -79,8 +89,9 @@ export default {
       const body = await req.json();
       if (url.pathname === '/exchange') {
         const redirect = String(body.redirectUri || '');
-        const allowed = String(env.ALLOWED_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean);
-        if (!allowed.some(o => redirect.startsWith(o))) return json({ error: 'bad_redirect' }, 400, c.headers);
+        let redirectOrigin = '';
+        try { redirectOrigin = new URL(redirect).origin; } catch (e) { redirectOrigin = ''; }
+        if (!c.allowed.includes(redirectOrigin)) return json({ error: 'bad_redirect', detail: 'Redirect address ' + redirect + ' is not on the allowed list.' }, 400, c.headers);
         if (!body.code || !body.verifier) return json({ error: 'missing' }, 400, c.headers);
         const g = await google(env, { grant_type: 'authorization_code', code: body.code, code_verifier: body.verifier, redirect_uri: redirect });
         if (g.status !== 200) return json({ error: g.data.error || 'exchange_failed', detail: g.data.error_description || '' }, 400, c.headers);

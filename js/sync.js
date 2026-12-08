@@ -24,14 +24,56 @@ export function strip(e) {
   };
 }
 
-async function hashOf(e, store) {
-  const meta = [e.type, e.parent || '', e.name || '', e.color || '', e.group || '', e.order || 0, e.level || 0, (e.tags || []).join(',')].join('|');
-  if (e.type === 'page') {
-    const d = await store.docGet(e.id);
-    const flat = d ? Object.assign({}, d, { Zoom: 0, PanX: 0, PanY: 0 }) : null;
-    return sha256Hex(meta + '|' + JSON.stringify(flat));
+function metaOf(e) {
+  return [e.type, e.parent || '', e.name || '', e.color || '', e.group || '', e.order || 0, e.level || 0, (e.tags || []).join(',')].join('|');
+}
+
+function flatDoc(d) {
+  return d ? Object.assign({}, d, { Zoom: 0, PanX: 0, PanY: 0 }) : null;
+}
+
+async function printOf(e, s, store) {
+  const meta = metaOf(e);
+  if (e.type !== 'page') {
+    let changed;
+    if (!s) changed = true;
+    else if (s.meta !== undefined) changed = s.meta !== meta;
+    else changed = s.h !== await sha256Hex(meta);
+    return { meta, dh: '', rev: '', metaChanged: changed, docChanged: false };
   }
-  return sha256Hex(meta);
+  const rev = (await store.docRev(e.id)) || 'r0';
+  if (s && s.meta !== undefined && s.rev && s.rev === rev && s.dh !== undefined) {
+    return { meta, dh: s.dh, rev, metaChanged: s.meta !== meta, docChanged: false };
+  }
+  const body = JSON.stringify(flatDoc(await store.docGet(e.id)));
+  const dh = await sha256Hex(body);
+  if (!s) return { meta, dh, rev, metaChanged: true, docChanged: true };
+  if (s.meta === undefined) {
+    const same = s.h === await sha256Hex(meta + '|' + body);
+    return { meta, dh, rev, metaChanged: !same, docChanged: !same };
+  }
+  return { meta, dh, rev, metaChanged: s.meta !== meta, docChanged: s.dh !== dh };
+}
+
+function pickMeta(x) {
+  return { name: x.name, color: x.color, group: x.group, order: x.order, level: x.level, tags: x.tags };
+}
+
+export async function pendingCount(store) {
+  const ents = await store.entsAll();
+  const state = (await store.kvGet('sync')) || { ents: {} };
+  const S = state.ents || {};
+  const ids = new Set();
+  let n = 0;
+  for (const e of ents) {
+    ids.add(e.id);
+    const s = S[e.id];
+    if (!s) { n++; continue; }
+    if (s.meta !== undefined && s.meta !== metaOf(e)) { n++; continue; }
+    if (e.type === 'page' && s.rev && s.rev !== ((await store.docRev(e.id)) || 'r0')) n++;
+  }
+  for (const id of Object.keys(S)) if (!ids.has(id)) n++;
+  return n;
 }
 
 async function getKey(drive, files, pass, store) {
@@ -78,40 +120,59 @@ export async function runSync({ drive, store, pass }) {
   const lmap = new Map(local.map(e => [e.id, e]));
   const state = (await store.kvGet('sync')) || { ents: {} };
   const S = state.ents;
-  const stats = { up: 0, down: 0, removed: 0, conflicts: 0, changedPages: [], removedPages: [] };
+  const stats = { up: 0, down: 0, removed: 0, conflicts: 0, skipped: 0, changedPages: [], removedPages: [] };
   let manifestDirty = false;
 
   const putFile = async (name, bytes) => {
+    drive.lastModified = '';
     if (files[name]) await drive.update(files[name].id, bytes);
     else files[name] = { id: await drive.create(name, bytes) };
+    files[name].modifiedTime = drive.lastModified || '';
+    return files[name].modifiedTime;
   };
 
-  const pushUp = async (L, lh) => {
+  const remoteDocChanged = (R, s) => {
+    const f = files['p-' + R.id + '.enc'];
+    return !!f && (!s || !s.fmod || !f.modifiedTime || s.fmod !== f.modifiedTime);
+  };
+
+  const pushUp = async (L, fp) => {
     L.modified = nowIso();
     L.dev = 'pwa';
     await store.entPut(L);
+    let fmod = (S[L.id] && S[L.id].fmod) || '';
     if (L.type === 'page') {
-      const d = await store.docGet(L.id);
-      await putFile('p-' + L.id + '.enc', await seal(key, JSON.stringify(d || {})));
-    }
+      const name = 'p-' + L.id + '.enc';
+      if (fp.docChanged || !files[name]) {
+        const d = await store.docGet(L.id);
+        fmod = await putFile(name, await seal(key, JSON.stringify(d || {})));
+        stats.up++;
+      } else stats.skipped++;
+    } else stats.up++;
     rmap.set(L.id, strip(L));
-    S[L.id] = { h: lh, rmod: L.modified, type: L.type };
+    S[L.id] = { rmod: L.modified, type: L.type, meta: fp.meta, dh: fp.dh, rev: fp.rev, fmod };
     manifestDirty = true;
-    stats.up++;
   };
 
   const pullDown = async R => {
+    const s = S[R.id];
+    let fmod = (s && s.fmod) || '';
     if (R.type === 'page') {
       const f = files['p-' + R.id + '.enc'];
-      if (!f) return;
-      const doc = JSON.parse(await open(key, await drive.get(f.id)));
-      await store.docPut(R.id, doc);
-      stats.changedPages.push(R.id);
+      const have = await store.docHas(R.id);
+      if (f && (!have || remoteDocChanged(R, s))) {
+        const doc = JSON.parse(await open(key, await drive.get(f.id)));
+        await store.docPut(R.id, doc);
+        stats.changedPages.push(R.id);
+        fmod = f.modifiedTime || '';
+      } else if (!f && !have) return;
+      else stats.skipped++;
     }
     const L = strip(R);
     await store.entPut(L);
     lmap.set(L.id, L);
-    S[R.id] = { h: await hashOf(L, store), rmod: R.modified, type: R.type };
+    const fp = await printOf(L, null, store);
+    S[R.id] = { rmod: R.modified, type: R.type, meta: fp.meta, dh: fp.dh, rev: fp.rev, fmod };
     stats.down++;
   };
 
@@ -152,6 +213,45 @@ export async function runSync({ drive, store, pass }) {
     manifestDirty = true;
   };
 
+  const mergePage = async (L, R, s, fp) => {
+    const rdc = remoteDocChanged(R, s);
+    const localWins = (L.modified || '') >= (R.modified || '');
+    const remoteMeta = s && s.meta !== undefined ? metaOf(R) !== s.meta : true;
+    const metaWins = fp.metaChanged && !remoteMeta ? true : !fp.metaChanged && remoteMeta ? false : localWins;
+    if (fp.docChanged && rdc) {
+      const localDoc = await store.docGet(L.id);
+      if (localWins) {
+        const f = files['p-' + R.id + '.enc'];
+        const remoteDoc = f ? JSON.parse(await open(key, await drive.get(f.id))) : null;
+        if (remoteDoc) await conflictCopy(L, remoteDoc);
+        await pushUp(L, fp);
+      } else {
+        await conflictCopy(L, localDoc);
+        await pullDown(R);
+      }
+      return;
+    }
+    if (rdc) {
+      const mine = pickMeta(L);
+      await pullDown(R);
+      if (metaWins) {
+        const merged = Object.assign({}, lmap.get(L.id), mine);
+        await pushUp(merged, await printOf(merged, S[L.id], store));
+      }
+      return;
+    }
+    if (fp.docChanged) {
+      if (metaWins) await pushUp(L, fp);
+      else {
+        const merged = Object.assign({}, L, pickMeta(R));
+        await pushUp(merged, Object.assign({}, fp, { meta: metaOf(merged) }));
+      }
+      return;
+    }
+    if (metaWins) await pushUp(L, fp);
+    else await pullDown(R);
+  };
+
   const ids = new Set([...rmap.keys(), ...lmap.keys(), ...Object.keys(S)]);
   const list = [...ids].map(id => {
     const e = lmap.get(id) || rmap.get(id) || S[id];
@@ -163,39 +263,29 @@ export async function runSync({ drive, store, pass }) {
     const R = rmap.get(id);
     const s = S[id];
     const live = R && !R.deleted;
-    const lh = L ? await hashOf(L, store) : null;
-    const localChanged = L ? !s || s.h !== lh : false;
+    const fp = L ? await printOf(L, s, store) : null;
+    const localChanged = L ? !s || fp.metaChanged || fp.docChanged : false;
     const remoteChanged = R ? !s || s.rmod !== R.modified : false;
 
     if (L && live) {
-      if (!localChanged && !remoteChanged) continue;
-      if (localChanged && !remoteChanged) await pushUp(L, lh);
+      if (!localChanged && !remoteChanged) {
+        if (s) { s.meta = fp.meta; s.dh = fp.dh; s.rev = fp.rev; }
+        continue;
+      }
+      if (localChanged && !remoteChanged) await pushUp(L, fp);
       else if (!localChanged && remoteChanged) await pullDown(R);
       else if (L.type !== 'page') {
-        if ((L.modified || '') >= (R.modified || '')) await pushUp(L, lh);
+        if ((L.modified || '') >= (R.modified || '')) await pushUp(L, fp);
         else await pullDown(R);
-      } else {
-        const localDoc = await store.docGet(L.id);
-        if ((L.modified || '') >= (R.modified || '')) {
-          const f = files['p-' + R.id + '.enc'];
-          const remoteDoc = f ? JSON.parse(await open(key, await drive.get(f.id))) : null;
-          if (remoteDoc) await conflictCopy(L, remoteDoc);
-          await pushUp(L, lh);
-        } else {
-          await conflictCopy(L, localDoc);
-          await pullDown(R);
-        }
-      }
+      } else await mergePage(L, R, s, fp);
     } else if (L && R && R.deleted) {
-      if (localChanged) await pushUp(L, lh);
+      if (localChanged) await pushUp(L, fp);
       else await deleteLocal(L);
     } else if (L && !R) {
-      await pushUp(L, lh);
+      await pushUp(L, fp);
     } else if (!L && live) {
       if (s && !remoteChanged) await markRemoteDeleted(R);
       else await pullDown(R);
-    } else if (!L && R && R.deleted) {
-      delete S[id];
     } else {
       delete S[id];
     }
@@ -208,39 +298,50 @@ export async function runSync({ drive, store, pass }) {
   try {
     await initLife();
     const lf = files['life.enc'];
-    const remoteLife = lf ? JSON.parse(await open(key, await drive.get(lf.id))).recs || {} : {};
-    const res = mergeLife(lifeRecs(), remoteLife);
-    if (res.toLocal) { await replaceLife(res.merged); stats.life = true; }
-    if (res.toRemote || !lf) await putFile('life.enc', await seal(key, JSON.stringify({ v: 1, recs: res.merged })));
-    let gotPhoto = false;
-    const live = new Set();
-    for (const r of Object.values(res.merged)) {
-      if (r.kind !== 'memory' || r.del || !r.photo) continue;
-      const name = 'ph-' + r.photo + '.enc';
-      live.add(name);
-      const local = await store.docGet('ph-' + r.photo);
-      const remote = files[name];
-      if (local && local.data && !remote) await putFile(name, await seal(key, JSON.stringify({ d: local.data })));
-      else if (!local && remote) {
-        const t = JSON.parse(await open(key, await drive.get(remote.id)));
-        await store.docPut('ph-' + r.photo, { data: t.d });
-        gotPhoto = true;
-        stats.photos = (stats.photos || 0) + 1;
+    const lhash = await sha256Hex(JSON.stringify(lifeRecs()));
+    const ls = state.life || {};
+    const skip = !!(lf && lf.modifiedTime && ls.fmod === lf.modifiedTime && ls.lh === lhash);
+    if (skip) stats.lifeSkipped = true;
+    else {
+      const remoteLife = lf ? JSON.parse(await open(key, await drive.get(lf.id))).recs || {} : {};
+      const res = mergeLife(lifeRecs(), remoteLife);
+      if (res.toLocal) { await replaceLife(res.merged); stats.life = true; }
+      let lfmod = lf ? lf.modifiedTime || '' : '';
+      if (res.toRemote || !lf) lfmod = await putFile('life.enc', await seal(key, JSON.stringify({ v: 1, recs: res.merged })));
+      let gotPhoto = false;
+      const live = new Set();
+      for (const r of Object.values(res.merged)) {
+        if (r.kind !== 'memory' || r.del || !r.photo) continue;
+        const name = 'ph-' + r.photo + '.enc';
+        live.add(name);
+        const has = await store.docHas('ph-' + r.photo);
+        const rem = files[name];
+        if (has && !rem) {
+          const loc = await store.docGet('ph-' + r.photo);
+          if (loc && loc.data) await putFile(name, await seal(key, JSON.stringify({ d: loc.data })));
+        } else if (!has && rem) {
+          const t = JSON.parse(await open(key, await drive.get(rem.id)));
+          await store.docPut('ph-' + r.photo, { data: t.d });
+          gotPhoto = true;
+          stats.photos = (stats.photos || 0) + 1;
+        }
       }
-    }
-    for (const name of Object.keys(files)) {
-      if (/^ph-.+\.enc$/.test(name) && !live.has(name)) {
-        try { await drive.remove(files[name].id); } catch (e) { }
-        delete files[name];
+      for (const name of Object.keys(files)) {
+        if (/^ph-.+\.enc$/.test(name) && !live.has(name)) {
+          try { await drive.remove(files[name].id); } catch (e) { }
+          delete files[name];
+        }
       }
+      if (gotPhoto) await replaceLife(res.merged);
+      state.life = { fmod: lfmod, lh: await sha256Hex(JSON.stringify(lifeRecs())) };
     }
-    if (gotPhoto) await replaceLife(res.merged);
   } catch (e) {
     if (e && (e.code === 'auth' || e.code === 'net')) throw e;
     stats.lifeError = String(e && e.message || e);
   }
   state.ents = S;
   state.last = nowIso();
+  state.lastStats = { up: stats.up, down: stats.down, removed: stats.removed, conflicts: stats.conflicts, skipped: stats.skipped, at: state.last };
   await store.kvSet('sync', state);
   return stats;
 }
