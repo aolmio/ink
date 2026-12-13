@@ -220,9 +220,15 @@ export async function runSync({ drive, store, pass }) {
     const metaWins = fp.metaChanged && !remoteMeta ? true : !fp.metaChanged && remoteMeta ? false : localWins;
     if (fp.docChanged && rdc) {
       const localDoc = await store.docGet(L.id);
-      if (localWins) {
-        const f = files['p-' + R.id + '.enc'];
-        const remoteDoc = f ? JSON.parse(await open(key, await drive.get(f.id))) : null;
+      const f = files['p-' + R.id + '.enc'];
+      const remoteDoc = f ? JSON.parse(await open(key, await drive.get(f.id))) : null;
+      const rh = remoteDoc ? await sha256Hex(JSON.stringify(flatDoc(remoteDoc))) : null;
+      if (rh && s && s.dh && rh === s.dh) {
+        await pushUp(L, fp);
+      } else if (rh && rh === fp.dh) {
+        if (localWins) await pushUp(L, fp);
+        else await pullDown(R);
+      } else if (localWins) {
         if (remoteDoc) await conflictCopy(L, remoteDoc);
         await pushUp(L, fp);
       } else {
