@@ -1,5 +1,6 @@
 import { all, get, put, remove, checksOf, toggleCheck, diaryOf, saveDiary, completeTask, reopenTask, taskBuckets, habitDue, habitStats, goalProgress, ymd, addDays, dayLabel, repeatLabel, REPEATS, MOODS, onLife } from './life.js';
-import { kit, $, esc, svg, showSheet, closeSheet, val } from './lifekit.js';
+import { taskIcs } from './ics.js';
+import { kit, $, esc, svg, showSheet, closeSheet, val, shareIcs } from './lifekit.js';
 
 const ICONS = {
   today: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/>',
@@ -10,7 +11,7 @@ const ICONS = {
 };
 
 const TABS = [['today', 'Today'], ['plan', 'Plan'], ['journal', 'Journal'], ['brain', 'Brain'], ['learn', 'Learn']];
-const SUBS = { plan: [['tasks', 'Tasks'], ['habits', 'Habits'], ['goals', 'Goals']], journal: [['diary', 'Diary'], ['memories', 'Memories'], ['timeline', 'Timeline'], ['places', 'Places'], ['year', 'Year']], learn: [['study', 'Study'], ['words', 'Words'], ['progress', 'Progress']], brain: [['flow', 'Flow'], ['notes', 'Notes'], ['graph', 'Graph'], ['tags', 'Tags'], ['collections', 'Collections']] };
+const SUBS = { plan: [['tasks', 'Tasks'], ['habits', 'Habits'], ['goals', 'Goals']], journal: [['diary', 'Diary'], ['memories', 'Memories'], ['timeline', 'Timeline'], ['places', 'Places'], ['week', 'Week'], ['year', 'Year']], learn: [['study', 'Study'], ['words', 'Words'], ['progress', 'Progress']], brain: [['flow', 'Flow'], ['notes', 'Notes'], ['graph', 'Graph'], ['tags', 'Tags'], ['collections', 'Collections']] };
 const subs = { plan: 'tasks', journal: 'diary', brain: 'flow', learn: 'study' };
 const panes = {};
 const extraActs = {};
@@ -207,7 +208,8 @@ function taskForm(t) {
     + '<div class="chips" id="qd"><button type="button" data-d="0">Today</button><button type="button" data-d="1">Tomorrow</button><button type="button" data-d="7">Next week</button><button type="button" data-d="">No date</button></div>'
     + '<label>Repeat<select name="repeat">' + REPEATS.map(r => '<option value="' + r[0] + '"' + (r[0] === (t.repeat || '') ? ' selected' : '') + '>' + r[1] + '</option>').join('') + '</select></label>'
     + '<label>Goal<select name="goal">' + goalOptions(t.goal) + '</select></label>'
-    + '<label>Notes<input type="text" name="notes" value="' + esc(t.notes || '') + '" placeholder="Optional" autocomplete="off"></label>';
+    + '<label>Notes<input type="text" name="notes" value="' + esc(t.notes || '') + '" placeholder="Optional" autocomplete="off"></label>'
+    + '<div class="chips"><button type="button" id="tIcs">Add an alert to Calendar</button></div><small class="meta">Calendar shows the alert on this phone. The app itself cannot ring while it is closed.</small>';
   showSheet(isNew ? 'New task' : 'Edit task', html, async () => {
     const title = val('title');
     if (!title) { hooks.toast('Give the task a name'); return false; }
@@ -217,6 +219,11 @@ function taskForm(t) {
     await put(Object.assign({}, t, { kind: 'task', title, due, time: val('time'), repeat, goal: val('goal'), notes: val('notes'), done: false }));
     return true;
   }, isNew ? null : async () => { await remove(t.id); });
+  $('tIcs').onclick = async () => {
+    const s = taskIcs({ id: t.id, title: val('title'), due: val('due'), time: val('time'), repeat: val('repeat'), notes: val('notes') });
+    if (!s) { hooks.toast('Add a name and a date first'); return; }
+    await shareIcs('Inkloom reminder.ics', s);
+  };
   $('lsheet').querySelectorAll('#qd button').forEach(b => b.onclick = () => {
     const d = b.dataset.d;
     $('lsheet').querySelector('[name="due"]').value = d === '' ? '' : addDays(ymd(), Number(d));

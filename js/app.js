@@ -17,6 +17,13 @@ import { initFlow } from './flowui.js';
 import { initLearn } from './learnui.js';
 import { kit } from './lifekit.js';
 import { pick, ask, sure, palette } from './dialogs.js';
+import { dropLimits, applyDrop } from './dragplan.js';
+import { splitLinks, resolveLink, backlinksFor } from './pagelinks.js';
+import { buildIndex } from './sindex.js';
+import { captureFromQuery, captureLink } from './quick.js';
+import { makeThumb } from './thumbs.js';
+import { binAdd, binRestore, binPurge, binSheet } from './bin.js';
+import { openVault } from './vaultui.js';
 import { textOf, plainOf, searchIndex, findItems, appendMarked, matchRanges, appendRanged } from './reader.js';
 
 const $ = id => document.getElementById(id);
@@ -72,9 +79,76 @@ let converting = false;
 let lastSize = 0;
 let sugTimer = null;
 
-function toast(text, ms = 2200) {
+function logError(m) {
+  store.kvGet('errlog').then(l => {
+    l = l || [];
+    l.push(new Date().toISOString() + ' ' + String(m).slice(0, 300));
+    return store.kvSet('errlog', l.slice(-20));
+  }).catch(() => { });
+}
+
+window.addEventListener('error', e => logError((e.message || 'error') + ' @' + (e.filename || '').split('/').pop() + ':' + (e.lineno || 0)));
+window.addEventListener('unhandledrejection', e => logError('promise: ' + ((e.reason && e.reason.message) || e.reason)));
+
+async function diagnostics() {
+  const st = (await store.kvGet('sync')) || {};
+  const ents = await store.entsAll();
+  const recs = Object.values(lifeRecs());
+  const bin = (await store.kvGet('bin')) || [];
+  const keys = window.caches ? await caches.keys().catch(() => []) : [];
+  const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate().catch(() => null) : null;
+  const errs = (await store.kvGet('errlog')) || [];
+  const lb = await store.kvGet('lastBackup');
+  const L = [];
+  L.push('Inkloom ' + CONFIG.version + ' (PWA)');
+  L.push('Cache: ' + (keys.join(', ') || 'none'));
+  L.push('Time: ' + new Date().toISOString());
+  L.push('Standalone: ' + (window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches));
+  L.push('Online: ' + navigator.onLine);
+  L.push('Agent: ' + navigator.userAgent);
+  L.push('Signed in: ' + hasToken() + ', ever: ' + everSignedIn() + ', service: ' + (workerOn() ? 'worker' : S.clientId ? 'client id' : 'none'));
+  L.push('Last sync: ' + (st.last || 'never'));
+  L.push('Last result: ' + (st.lastStats ? JSON.stringify(st.lastStats) : 'none'));
+  L.push('Waiting changes: ' + (await pendingCount(store).catch(() => '?')));
+  L.push('Last error: ' + (lastSyncError || 'none'));
+  L.push('Notebooks ' + ents.filter(e => e.type === 'nb').length + ', sections ' + ents.filter(e => e.type === 'sec').length + ', pages ' + ents.filter(e => e.type === 'page').length);
+  L.push('Second Brain records ' + recs.filter(r => !r.del).length + ', deleted ' + recs.filter(r => r.del).length);
+  L.push('Recently deleted entries: ' + bin.length);
+  L.push('Last backup: ' + (lb ? new Date(lb).toISOString() : 'never'));
+  if (est) L.push('Storage: ' + Math.round((est.usage || 0) / 1048576) + ' MB of ' + Math.round((est.quota || 0) / 1048576) + ' MB');
+  L.push('Recent errors:' + (errs.length ? '\n' + errs.join('\n') : ' none'));
+  return L.join('\n');
+}
+
+async function copyDiagnostics() {
+  const text = await diagnostics();
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Diagnostics copied');
+  } catch (e) {
+    const box = $('diag');
+    box.hidden = false;
+    box.textContent = text;
+    toast('Select the text below and copy it', 3500);
+  }
+}
+
+function toast(text, ms = 2200, act) {
   const t = $('toast');
   t.textContent = text;
+  t.classList.toggle('act', !!act);
+  if (act) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = act.label;
+    b.addEventListener('click', ev => {
+      ev.stopPropagation();
+      clearTimeout(toast.h);
+      t.classList.remove('show');
+      act.fn();
+    });
+    t.appendChild(b);
+  }
   t.classList.add('show');
   clearTimeout(toast.h);
   toast.h = setTimeout(() => t.classList.remove('show'), ms);
@@ -133,6 +207,79 @@ async function loadEnts() {
   S.ents = await store.entsAll();
 }
 
+let PINS = [];
+let RECENT = [];
+const RECENT_MAX = 6;
+
+async function loadNav() {
+  const p = await store.kvGet('pins');
+  const r = await store.kvGet('recent');
+  PINS = Array.isArray(p) ? p : [];
+  RECENT = Array.isArray(r) ? r : [];
+}
+
+function liveIds(list) {
+  return list.filter(id => { const e = ent(id); return e && e.type === 'page'; });
+}
+
+function pathOf(e) {
+  const sec = ent(e.parent);
+  const nb = sec ? ent(sec.parent) : null;
+  return [nb ? nb.name : '', sec ? sec.name : ''].filter(Boolean).join(' \u203A ');
+}
+
+async function togglePin(id) {
+  if (PINS.includes(id)) PINS = PINS.filter(x => x !== id);
+  else PINS = [id].concat(PINS.filter(x => x !== id));
+  await store.kvSet('pins', PINS);
+  buildTree();
+}
+
+async function noteRecent(id) {
+  RECENT = [id].concat(RECENT.filter(x => x !== id)).slice(0, RECENT_MAX + 2);
+  await store.kvSet('recent', RECENT);
+}
+
+async function thumbInto(img, id) {
+  try {
+    const rev = (await store.docRev(id)) || '';
+    const hit = await store.kvGet('th:' + id);
+    if (hit && hit.r === rev && hit.u) { img.src = hit.u; return; }
+    const doc = await store.docGet(id);
+    if (!doc) return;
+    const u = makeThumb(doc, render, docBounds, 96, 128);
+    await store.kvSet('th:' + id, { r: rev, u });
+    img.src = u;
+  } catch (e) { }
+}
+
+function snapKids(parent, type) {
+  return kids(parent, type).map(x => ({ id: x.id, order: x.order | 0, level: x.level | 0 }));
+}
+
+async function applySnap(snap) {
+  const t = nowIso();
+  for (const x of snap) {
+    const e = ent(x.id);
+    if (!e) continue;
+    if ((e.order | 0) !== x.order || (e.level | 0) !== x.level) {
+      e.order = x.order;
+      e.level = x.level;
+      e.modified = t;
+      await store.entPut(e);
+    }
+  }
+}
+
+async function undoOrder(snap) {
+  await loadEnts();
+  await applySnap(snap);
+  await loadEnts();
+  buildTree();
+  saveSoon();
+  toast('Undone');
+}
+
 async function seed() {
   const t = nowIso();
   const nb = { id: randomId(10), type: 'nb', parent: '', name: 'My Notebook', color: '#1D4ED8', group: '', order: 0, level: 0, tags: [], modified: t };
@@ -148,6 +295,7 @@ async function saveNow() {
   if (!S.doc || !S.page) return;
   if (!S.dirty) {
     await store.kvSet('cur', { nb: S.nb, sec: S.sec, page: S.page });
+  noteRecent(id).catch(() => { });
     return;
   }
   S.dirty = false;
@@ -300,6 +448,38 @@ function buildTree() {
     c.textContent = [curNb.name, curSec.name].concat(chain).join('  ›  ');
     root.appendChild(c);
   }
+  const quick = (label, ids) => {
+    if (!ids.length) return;
+    const h = document.createElement('div');
+    h.className = 'qh';
+    h.textContent = label;
+    root.appendChild(h);
+    for (const id of ids) {
+      const e = ent(id);
+      const d = document.createElement('div');
+      d.className = 'pg quick' + (id === S.page ? ' cur' : '');
+      const t = document.createElement('span');
+      t.className = 't';
+      t.textContent = e.name;
+      const w = document.createElement('span');
+      w.className = 'where';
+      w.textContent = pathOf(e);
+      const b = document.createElement('button');
+      b.className = 'tree-btn pinb' + (PINS.includes(id) ? ' on' : '');
+      b.setAttribute('aria-label', PINS.includes(id) ? 'Unpin' : 'Pin to top');
+      b.textContent = PINS.includes(id) ? '\u2605' : '\u2606';
+      b.addEventListener('click', ev => { ev.stopPropagation(); togglePin(id); });
+      const th = document.createElement('img');
+      th.className = 'th';
+      th.alt = '';
+      thumbInto(th, id);
+      d.append(th, t, w, b);
+      d.addEventListener('click', async () => { closeDrawer(); await openPage(id); });
+      root.appendChild(d);
+    }
+  };
+  quick('Pinned', liveIds(PINS));
+  quick('Recent', liveIds(RECENT).filter(id => id !== S.page && !PINS.includes(id)).slice(0, 4));
   const mk = (cls, text, onTap, onMenu, count, hasKids, isOpen) => {
     const d = document.createElement('div');
     d.className = cls + (isOpen ? ' open' : '');
@@ -349,6 +529,7 @@ function buildTree() {
       const wrap = document.createElement('div');
       wrap.className = 'pages';
       const nodes = pageTree(sc.id);
+      const rows = [];
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         let hidden = false;
@@ -369,6 +550,13 @@ function buildTree() {
           bd.textContent = n.p.dev === 'win' ? 'Windows' : 'iPhone';
           d.insertBefore(bd, d.querySelector('.cnt') || d.querySelector('.tree-btn'));
         }
+        const grip = document.createElement('span');
+        grip.className = 'grip';
+        grip.setAttribute('aria-label', 'Drag to move');
+        grip.addEventListener('click', ev => ev.stopPropagation());
+        grip.addEventListener('pointerdown', ev => { ev.preventDefault(); ev.stopPropagation(); beginDrag(ev, sc, nodes, i, rows, wrap, grip); });
+        d.insertBefore(grip, d.querySelector('.tree-btn'));
+        rows.push({ d, k: i });
         wrap.appendChild(d);
       }
       root.appendChild(wrap);
@@ -377,12 +565,103 @@ function buildTree() {
   updateReader();
 }
 
+const GD = 21;
+
+function beginDrag(ev, sec, nodes, i, rows, wrap, grip) {
+  const end = subEnd(nodes, i);
+  const depths = nodes.map(n => n.depth);
+  const tree = $('tree');
+  const srcRow = rows.find(r => r.k === i).d;
+  const srcRect = srcRow.getBoundingClientRect();
+  const startX = ev.clientX;
+  const ghost = srcRow.cloneNode(true);
+  ghost.classList.add('ghost');
+  ghost.style.width = srcRect.width + 'px';
+  ghost.style.left = srcRect.left + 'px';
+  ghost.style.top = srcRect.top + 'px';
+  document.body.appendChild(ghost);
+  for (const r of rows) if (r.k >= i && r.k < end) r.d.classList.add('lift');
+  const line = document.createElement('div');
+  line.className = 'dropline';
+  line.hidden = true;
+  wrap.appendChild(line);
+  let cx = ev.clientX;
+  let cy = ev.clientY;
+  let plan = null;
+  let raf = 0;
+  try { grip.setPointerCapture(ev.pointerId); } catch (e) { }
+  const frame = () => {
+    const tr = tree.getBoundingClientRect();
+    if (cy < tr.top + 48) tree.scrollTop -= 10;
+    else if (cy > tr.bottom - 48) tree.scrollTop += 10;
+    ghost.style.top = (cy - srcRect.height / 2) + 'px';
+    plan = null;
+    line.hidden = true;
+    let hit = null;
+    for (const r of rows) {
+      if (r.k >= i && r.k < end) continue;
+      const b = r.d.getBoundingClientRect();
+      if (cy >= b.top && cy < b.bottom) { hit = { r, b }; break; }
+    }
+    if (hit) {
+      const upper = cy < hit.b.top + hit.b.height / 2;
+      const n = nodes[hit.r.k];
+      let at;
+      if (upper) at = hit.r.k;
+      else at = n.kids > 0 && !O.pg.has(n.p.id) ? subEnd(nodes, hit.r.k) : hit.r.k + 1;
+      if (!(at > i && at < end)) {
+        const lim = dropLimits(depths, i, end, at, MAXD);
+        const want = depths[i] + Math.round((cx - startX) / GD);
+        const depth = Math.max(lim.min, Math.min(lim.max, want));
+        plan = { at, depth };
+        const wr = wrap.getBoundingClientRect();
+        const y = upper ? hit.b.top : hit.b.bottom;
+        line.hidden = false;
+        line.style.top = (y - wr.top) + 'px';
+        line.style.left = (4 + depth * GD) + 'px';
+      }
+    }
+    raf = requestAnimationFrame(frame);
+  };
+  const onMove = e2 => { cx = e2.clientX; cy = e2.clientY; };
+  const finish = async cancel => {
+    cancelAnimationFrame(raf);
+    grip.removeEventListener('pointermove', onMove);
+    grip.removeEventListener('pointerup', onUp);
+    grip.removeEventListener('pointercancel', onCancel);
+    ghost.remove();
+    line.remove();
+    for (const r of rows) r.d.classList.remove('lift');
+    if (cancel || !plan) return;
+    const pl = plan;
+    await reshape(sec, (nodes2, items2) => {
+      const res = applyDrop(nodes2.map(n => n.depth), i, end, pl.at, pl.depth);
+      const old = items2.slice();
+      for (let k = 0; k < res.order.length; k++) {
+        items2[k] = old[res.order[k]];
+        items2[k].depth = res.depths[k];
+      }
+      let need = res.depths[res.pos];
+      for (let k = res.pos - 1; k >= 0 && need > 0; k--) {
+        if (items2[k].depth < need) { O.pg.add(items2[k].p.id); need = items2[k].depth; }
+      }
+    }, 'Moved \u201C' + nodes[i].p.name + '\u201D');
+  };
+  const onUp = () => finish(false);
+  const onCancel = () => finish(true);
+  grip.addEventListener('pointermove', onMove);
+  grip.addEventListener('pointerup', onUp);
+  grip.addEventListener('pointercancel', onCancel);
+  raf = requestAnimationFrame(frame);
+}
+
 function newEnt(type, parent, name, extra) {
   return Object.assign({ id: randomId(10), type, parent, name, color: '', group: '', order: 0, level: 0, tags: [], modified: nowIso() }, extra || {});
 }
 
 async function writeOrder(items) {
   const t = nowIso();
+  let n = 0;
   for (let i = 0; i < items.length; i++) {
     const p = items[i].p;
     const lv = items[i].depth;
@@ -391,8 +670,10 @@ async function writeOrder(items) {
       p.level = lv;
       p.modified = t;
       await store.entPut(p);
+      n++;
     }
   }
+  return n;
 }
 
 async function addPage(sec, nodes, after, depth, label) {
@@ -489,6 +770,7 @@ async function moveSibling(e, dir) {
   const i = list.findIndex(x => x.id === e.id);
   const j = i + dir;
   if (j < 0 || j >= list.length) return;
+  const snap = snapKids(e.parent, e.type);
   [list[i], list[j]] = [list[j], list[i]];
   const t = nowIso();
   for (let k = 0; k < list.length; k++) {
@@ -497,16 +779,19 @@ async function moveSibling(e, dir) {
   await loadEnts();
   buildTree();
   saveSoon();
+  toast('Moved \u201C' + e.name + '\u201D', 5000, { label: 'Undo', fn: () => undoOrder(snap) });
 }
 
-async function reshape(sec, fn) {
+async function reshape(sec, fn, msg) {
   const nodes = pageTree(sec.id);
+  const snap = snapKids(sec.id, 'page');
   const items = nodes.map(n => ({ p: n.p, depth: n.depth }));
   fn(nodes, items);
-  await writeOrder(items);
+  const changed = await writeOrder(items);
   await loadEnts();
   buildTree();
   saveSoon();
+  if (changed) toast(msg || 'Moved', 5000, { label: 'Undo', fn: () => undoOrder(snap) });
 }
 
 async function removeIt(e, count) {
@@ -519,11 +804,25 @@ async function removeIt(e, count) {
     const i = nodes.findIndex(n => n.p.id === e.id);
     all = nodes.slice(i, subEnd(nodes, i)).map(n => n.p);
   } else all = await descendants(e);
+  const docs = {};
+  for (const x of all) if (x.type === 'page') docs[x.id] = await store.docGet(x.id);
+  const snap = snapKids(e.parent, e.type);
+  const bid = await binAdd(e.name, all.map(x => Object.assign({}, x)), docs);
   for (const x of all) {
     await store.entDel(x.id);
     if (x.type === 'page') await store.docDel(x.id);
   }
   await afterDelete();
+  toast('Deleted \u201C' + e.name + '\u201D', 7000, { label: 'Undo', fn: async () => {
+    const r = await binRestore('p:' + bid);
+    if (!r.ok) { toast(r.msg || 'Could not undo', 4000); return; }
+    await loadEnts();
+    await applySnap(snap);
+    await loadEnts();
+    buildTree();
+    saveSoon();
+    toast('Restored');
+  } });
 }
 
 async function menuFor(e, nodes) {
@@ -539,6 +838,7 @@ async function menuFor(e, nodes) {
     ctx = { all, i, n: all[i] };
     if (ctx.n.depth < MAXD) items.push({ label: 'New subpage inside', value: 'sub', icon: '↳' });
     items.push({ label: 'New page below', value: 'sib', icon: '＋' });
+    items.push({ label: PINS.includes(e.id) ? 'Unpin from top' : 'Pin to top', value: 'pin', icon: '\u2605' });
     items.push({ sep: true });
     if (i > 0 && all[i - 1].depth >= ctx.n.depth && ctx.n.depth < MAXD) items.push({ label: 'Make subpage of the page above', value: 'in', icon: '→' });
     if (ctx.n.depth > 0) items.push({ label: 'Move out one level', value: 'out', icon: '←' });
@@ -560,6 +860,7 @@ async function menuFor(e, nodes) {
     saveSoon();
     return;
   }
+  if (what === 'pin') return togglePin(e.id);
   if (what === 'pg') return addPage(e, null, null, 0, 'New page');
   if (what === 'sub') return addPage(sec, ctx.all, e, ctx.n.depth + 1, 'New subpage');
   if (what === 'sib') return addPage(sec, ctx.all, e, ctx.n.depth, 'New page');
@@ -706,12 +1007,25 @@ function statsText(x) {
 }
 
 let pendTimer = 0;
+function pendText(n) {
+  if (!n) return '';
+  if (!hasToken() && !everSignedIn()) return '';
+  const w = n + (n === 1 ? ' change' : ' changes');
+  if (!hasToken()) return w + ' saved on this device. Sign in again to upload.';
+  if (!navigator.onLine) return w + ' saved on this device. They upload when you are online.';
+  return w + ' saved on this device, waiting to upload.';
+}
+
 function refreshPending() {
   clearTimeout(pendTimer);
   pendTimer = setTimeout(async () => {
     const n = await pendingCount(store).catch(() => 0);
     $('bSync').classList.toggle('pend', n > 0 && hasToken());
     $('bSync').dataset.pend = n;
+    const note = $('pendNote');
+    const msg = pendText(n);
+    note.textContent = msg;
+    note.hidden = !msg;
   }, 600);
 }
 
@@ -722,7 +1036,7 @@ async function syncSheet() {
   if (!hasToken()) bits.push(everSignedIn() ? 'Sign-in expired' : 'Not signed in');
   bits.push(st && st.last ? 'Last synced ' + ago(new Date(st.last).getTime()) : 'Never synced');
   if (st && st.lastStats) bits.push('Last result: ' + statsText(st.lastStats));
-  bits.push(n ? n + ' change(s) waiting to upload' : 'Nothing waiting');
+  bits.push(n ? pendText(n) || n + ' change(s) saved on this device' : 'Nothing waiting');
   if (lastSyncError) bits.push('Problem: ' + lastSyncError);
   const c = await pick('Sync', [{ label: 'Sync now', value: 'now', icon: '\u21BB' }, { label: 'Sync settings', value: 'set', icon: '\u2699' }], bits.join('\n'));
   if (c === 'now') doSync(true);
@@ -1424,6 +1738,38 @@ function renderTextView(end) {
   const blocks = S.doc ? textOf(S.doc) : [];
   let first = null;
   for (const b of blocks) {
+    if (b.table) {
+      const wrap = document.createElement('div');
+      wrap.className = 'tblwrap';
+      const tb = document.createElement('table');
+      tb.className = 'rtable';
+      const t = b.table;
+      t.cells.forEach((row, r) => {
+        const tr = document.createElement('tr');
+        const head = t.header && r === 0;
+        row.forEach((txt, k) => {
+          const td = document.createElement(head ? 'th' : 'td');
+          const fill = t.fills[r][k] || (head ? t.headerFill : '') || (t.banded && !head && r % 2 === 0 ? '#F3F4F6' : '');
+          if (/^#[0-9a-f]{6}$/i.test(fill)) {
+            td.style.background = fill;
+            td.style.color = lum(fill) > 0.55 ? '#1F2937' : '#FFFFFF';
+          }
+          td.style.textAlign = t.align === 'Center' ? 'center' : t.align === 'Right' ? 'right' : 'left';
+          if (t.bold) td.style.fontWeight = '700';
+          if (t.italic) td.style.fontStyle = 'italic';
+          const lines = String(txt).split('\n');
+          lines.forEach((ln, li) => {
+            if (li) td.appendChild(document.createElement('br'));
+            if (appendMarked(td, ln, S.q) && !first) first = wrap;
+          });
+          tr.appendChild(td);
+        });
+        tb.appendChild(tr);
+      });
+      wrap.appendChild(tb);
+      col.appendChild(wrap);
+      continue;
+    }
     const p = document.createElement('p');
     if (b.gap) p.className = 'gap';
     p.style.fontSize = Math.round(b.size * 100) + '%';
@@ -1478,10 +1824,82 @@ function renderTextView(end) {
   const pens = S.doc ? S.doc.Items.filter(i => i.Kind === 'Pen').length : 0;
   if (!blocks.length) note('No typed text on this page.');
   if (pens) note('Drawings and unconverted handwriting are only visible in page view (Aa).');
+  linkify(col);
   box.appendChild(col);
+  addBacklinks(col, S.page);
   box.scrollTop = 0;
   if (first) first.scrollIntoView({ block: 'center' });
   else if (end) box.scrollTop = box.scrollHeight;
+}
+
+function pageEntries() {
+  return S.ents.filter(e => e.type === 'page').map(e => ({ id: e.id, title: e.name || '', parent: e.parent }));
+}
+
+function linkify(col) {
+  const walker = document.createTreeWalker(col, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) if (walker.currentNode.nodeValue.indexOf('[[') >= 0) nodes.push(walker.currentNode);
+  const pages = pageEntries();
+  const here = ent(S.page);
+  for (const n of nodes) {
+    const parts = splitLinks(n.nodeValue);
+    if (!parts.some(x => x.link)) continue;
+    const frag = document.createDocumentFragment();
+    for (const x of parts) {
+      if (!x.link) { frag.appendChild(document.createTextNode(x.t)); continue; }
+      const hit = resolveLink(x.link, pages, here ? here.parent : '');
+      const a = document.createElement('a');
+      a.className = 'wl' + (hit ? '' : ' miss');
+      a.textContent = x.link;
+      a.setAttribute('role', 'link');
+      a.addEventListener('click', ev => { ev.preventDefault(); followLink(x.link, hit); });
+      frag.appendChild(a);
+    }
+    n.parentNode.replaceChild(frag, n);
+  }
+}
+
+async function followLink(title, hit) {
+  if (hit) { await saveNow(); await openPage(hit.id); return; }
+  const here = ent(S.page);
+  const sec = here ? ent(here.parent) : null;
+  if (!sec) return;
+  if (!(await sure('Create page', 'There is no page called \u201C' + title + '\u201D. Create it in this section?', 'Create'))) return;
+  await saveNow();
+  const list = kids(sec.id, 'page');
+  const e = newEnt('page', sec.id, title.slice(0, 80), { order: list.length ? list[list.length - 1].order + 1 : 0, level: 0 });
+  await store.entPut(e);
+  await store.docPut(e.id, newDoc(e.name));
+  await loadEnts();
+  S.index = null;
+  buildTree();
+  saveSoon();
+  await openPage(e.id);
+}
+
+async function addBacklinks(col, pageId) {
+  const e = ent(pageId);
+  if (!e || !e.name) return;
+  const idx = await ensureIndex();
+  if (S.page !== pageId || !col.isConnected) return;
+  const list = backlinksFor(idx, { id: e.id, title: e.name });
+  if (!list.length) return;
+  const h = document.createElement('p');
+  h.className = 'note';
+  h.textContent = 'Linked from ' + list.length + (list.length === 1 ? ' page' : ' pages');
+  col.appendChild(h);
+  for (const b of list) {
+    const d = document.createElement('div');
+    d.className = 'bl';
+    const t = document.createElement('b');
+    t.textContent = b.title || 'Untitled';
+    const sn = document.createElement('small');
+    sn.textContent = b.path + '  \u00B7  ' + b.snippet;
+    d.append(t, sn);
+    d.addEventListener('click', async () => { await saveNow(); await openPage(b.id); });
+    col.appendChild(d);
+  }
 }
 
 function showView(v) {
@@ -1591,15 +2009,18 @@ function focusHit() {
 
 async function ensureIndex() {
   if (S.index) return S.index;
-  const idx = [];
-  for (const e of S.ents.filter(x => x.type === 'page')) {
-    const doc = await store.docGet(e.id);
-    const sc = ent(e.parent);
-    const nb = sc ? ent(sc.parent) : null;
-    idx.push({ id: e.id, title: e.name || '', path: (nb ? nb.name : '') + ' › ' + (sc ? sc.name : ''), text: doc ? plainOf(doc) : '' });
-  }
-  S.index = idx;
-  return idx;
+  const cache = await store.kvGet('sindex');
+  const r = await buildIndex({
+    pages: S.ents.filter(x => x.type === 'page'),
+    pathOf: e => { const sc = ent(e.parent); const nb = sc ? ent(sc.parent) : null; return (nb ? nb.name : '') + ' \u203A ' + (sc ? sc.name : ''); },
+    getRev: id => store.docRev(id),
+    getDoc: id => store.docGet(id),
+    plain: plainOf,
+    cache
+  });
+  if (r.changed) await store.kvSet('sindex', r.cache);
+  S.index = r.index;
+  return r.index;
 }
 
 function openFind() {
@@ -1742,6 +2163,19 @@ function wire() {
   $('sNow').addEventListener('click', saveAndSync);
   $('bTest').addEventListener('click', testConnection);
   $('sUpdate').addEventListener('click', updateApp);
+  $('bDiag').addEventListener('click', () => copyDiagnostics());
+  $('bQuick').addEventListener('click', async () => {
+    closeSheet();
+    await initLife();
+    openLife('brain', 'flow');
+    capSheet({ kind: 'cap', text: '', url: '', source: '', status: 'capture', tags: [], coll: '', link: '', summary: '', ideas: [], created: new Date().toISOString() }, 'capture', true);
+  });
+  $('bQuickLink').addEventListener('click', async () => {
+    const link = captureLink(location.href);
+    try { await navigator.clipboard.writeText(link); toast('Capture link copied'); } catch (e) { toast(link, 6000); }
+  });
+  $('sVault').addEventListener('click', () => { closeSheet(); openVault(toast); });
+  $('sBin').addEventListener('click', () => binSheet(toast, async () => { await loadEnts(); S.index = null; buildTree(); }));
   $('tPass').addEventListener('click', () => {
     const f = $('fPass');
     f.type = f.type === 'password' ? 'text' : 'password';
@@ -1836,14 +2270,18 @@ async function init() {
   setColor(S.color);
   setWidth(S.width);
   await loadEnts();
+  await loadNav();
+  window.addEventListener('online', refreshPending);
+  window.addEventListener('offline', refreshPending);
   if (!S.ents.length) { await seed(); await loadEnts(); }
   const cur = await store.kvGet('cur');
   let id = cur && ent(cur.page) ? cur.page : firstPage();
   await openPage(id);
   await initLife();
+  binPurge().catch(() => { });
   refreshPending();
   initLifeUI({
-    toast: m => toast(m),
+    toast: (m, ms, a) => toast(m, ms, a),
     pages: async () => {
       const idx = await ensureIndex();
       return idx.map(p => { const e = ent(p.id); return { id: p.id, title: p.title, path: p.path, text: p.text, tags: (e && e.tags) || [], modified: e ? e.modified : '' }; });
@@ -1890,6 +2328,13 @@ async function init() {
   initBrain();
   initFlow();
   initLearn();
+  const qc = captureFromQuery(location.search);
+  if (qc) {
+    history.replaceState(null, '', location.pathname);
+    await initLife();
+    openLife('brain', 'flow');
+    capSheet({ kind: 'cap', text: qc.text, url: qc.url, source: '', status: 'capture', tags: [], coll: '', link: '', summary: '', ideas: [], created: new Date().toISOString() }, 'capture', true);
+  }
   if (S.startMode === 'life') openLife('today');
   requestAnimationFrame(loop);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -198,10 +198,38 @@ export async function put(rec) {
   return rec;
 }
 
+let watching = null;
+
+export function watchRemovals() {
+  watching = [];
+}
+
+export function takeRemovals() {
+  const w = watching || [];
+  watching = null;
+  return w;
+}
+
+export async function undelete(ids) {
+  const t = new Date().toISOString();
+  let n = 0;
+  for (const id of ids) {
+    const r = recs[id];
+    if (!r || !r.del) continue;
+    recs[id] = Object.assign({}, r, { del: false, updated: t });
+    n++;
+  }
+  if (!n) return 0;
+  await persist();
+  fire();
+  return n;
+}
+
 export async function remove(id) {
   const r = recs[id];
   if (!r) return;
-  recs[id] = { id, kind: r.kind, del: true, updated: new Date().toISOString() };
+  if (watching) watching.push(id);
+  recs[id] = Object.assign({}, r, { del: true, updated: new Date().toISOString() });
   await persist();
   fire();
 }

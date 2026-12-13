@@ -59,6 +59,7 @@
 <aside id="drawer" hidden>
   <div class="dhead"><strong class="word">Inkloom<small>Notebooks</small></strong><button id="dClose" aria-label="Close"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
   <div id="tree"></div>
+  <div id="pendNote" hidden></div>
   <div class="dfoot"><button id="addNb"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New notebook</span></button></div>
 </aside>
 <div id="shade" hidden></div>
@@ -83,6 +84,9 @@
         <p class="hint">Redirect address to register in Google Cloud</p>
         <p class="addr" id="redir"></p>
         <div class="btns"><button id="cRedir">Copy address</button><button id="bTest">Test connection</button></div>
+        <div class="btns"><button id="bDiag">Copy diagnostics</button></div>
+        <div class="btns"><button id="bQuick">Quick capture</button><button id="bQuickLink">Copy capture link</button></div>
+        <p class="hint">Diagnostics holds counts, versions and recent errors. It never includes your passphrase, sign-in or note text.</p>
         <pre id="diag" hidden></pre>
         <p class="hint">Forgot the passphrase? Open Inkloom on Windows, then File, Sync with Google Drive, Recovery.</p>
       </div>
@@ -109,6 +113,13 @@
         <input type="file" id="fFile" accept=".json,.inkbackup,application/json" hidden>
       </div>
       <p class="hint" id="sBackup"></p>
+      <button id="sBin" class="wide">Recently deleted</button>
+      <p class="hint">Deleted pages, sections, notebooks and Second Brain items stay here for 30 days. A memory's photo comes back only if you restore it before 30 days pass.</p>
+    </div>
+    <h4>Obsidian</h4>
+    <div class="card">
+      <button id="sVault" class="wide">Open Obsidian vault (read only)</button>
+      <p class="hint">Reads your Remotely Save vault from an S3-compatible bucket such as Cloudflare R2, with RClone Crypt or OpenSSL encryption. Nothing is written back.</p>
     </div>
     <h4>Account</h4>
     <div class="card">

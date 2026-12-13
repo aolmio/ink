@@ -1,4 +1,4 @@
-const CACHE = 'inkloom-v19';
+const CACHE = 'inkloom-v22';
 const FILES = [
   './',
   'index.html',
@@ -10,6 +10,14 @@ const FILES = [
   'js/crypto.js',
   'js/dialogs.js',
   'js/lifesearch.js',
+  'js/bin.js',
+  'js/dragplan.js',
+  'js/weekly.js',
+  'js/pagelinks.js',
+  'js/sindex.js',
+  'js/quick.js',
+  'js/ics.js',
+  'js/thumbs.js',
   'js/drive.js',
   'js/ink.js',
   'js/brain.js',
@@ -22,6 +30,12 @@ const FILES = [
   'js/life.js',
   'js/lifeui.js',
   'js/reader.js',
+  'js/md.js',
+  'js/nacl.js',
+  'js/rcrypt.js',
+  'js/s3.js',
+  'js/vaultcore.js',
+  'js/vaultui.js',
   'js/recog.js',
   'js/store.js',
   'js/sync.js',

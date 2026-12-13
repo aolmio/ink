@@ -83,8 +83,52 @@ function spansOf(it) {
   return out;
 }
 
+function tableBlock(it) {
+  const t = it.Tbl;
+  const rows = t.Rows | 0;
+  const cols = t.Cols | 0;
+  const cells = [];
+  for (let r = 0; r < rows; r++) {
+    const row = [];
+    for (let k = 0; k < cols; k++) row.push(String((t.Cells && t.Cells[r * cols + k]) || ''));
+    cells.push(row);
+  }
+  const fills = [];
+  for (let r = 0; r < rows; r++) {
+    const row = [];
+    for (let k = 0; k < cols; k++) row.push((t.Fills && t.Fills[r * cols + k]) || '');
+    fills.push(row);
+  }
+  return {
+    text: cells.map(r => r.join('\t')).join('\n'),
+    head: 0,
+    gap: true,
+    y: it.Y,
+    size: 1,
+    table: {
+      cells,
+      fills,
+      header: !!t.Header,
+      banded: !!t.Banded,
+      headerFill: t.HeaderFill || '',
+      align: t.CellAlign || 'Left',
+      bold: !!it.Bold,
+      italic: !!it.Italic
+    }
+  };
+}
+
 export function textOf(doc) {
-  const items = ((doc && doc.Items) || []).filter(i => i.Kind !== 'Pen' && typeof i.Text === 'string' && i.Text.trim() !== '');
+  const all = (doc && doc.Items) || [];
+  const tbls = all.filter(i => i.Kind === 'Table' && i.Tbl && (i.Tbl.Rows | 0) > 0 && (i.Tbl.Cols | 0) > 0).map(tableBlock);
+  const out = textBlocks(all.filter(i => i.Kind !== 'Pen' && i.Kind !== 'Table' && typeof i.Text === 'string' && i.Text.trim() !== ''));
+  if (!tbls.length) return out;
+  const merged = out.concat(tbls);
+  merged.sort((a, b) => a.y - b.y);
+  return merged;
+}
+
+function textBlocks(items) {
   if (!items.length) return [];
   const med = median(items.map(i => i.FontSize || 16));
   const sorted = [...items].sort((a, b) => (a.Y + a.H / 2) - (b.Y + b.H / 2));
@@ -153,7 +197,7 @@ export function plainOf(doc) {
 export function findItems(doc, q) {
   const k = String(q || '').toLowerCase();
   if (!k) return [];
-  return ((doc && doc.Items) || []).filter(i => i.Kind !== 'Pen' && typeof i.Text === 'string' && i.Text.toLowerCase().includes(k));
+  return ((doc && doc.Items) || []).filter(i => i.Kind !== 'Pen' && ((typeof i.Text === 'string' && i.Text.toLowerCase().includes(k)) || (i.Kind === 'Table' && i.Tbl && (i.Tbl.Cells || []).some(c => String(c).toLowerCase().includes(k)))));
 }
 
 export function snippet(text, q) {

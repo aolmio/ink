@@ -1,12 +1,14 @@
 import { all, get, put, remove, ymd, dayLabel, getPhoto, savePhoto, dropPhoto, MOODS, newId } from './life.js';
 import { kit, $, esc, svg, showSheet, closeSheet, val, resizeImage, whereAmI, fillPhotos } from './lifekit.js';
 import { registerPane, registerActs, rerender, showDiary, showSub } from './lifeui.js';
+import { weekStart, shiftWeek, weekStats, weekText, weekTitle } from './weekly.js';
 import { onThisDay, timelineOf, placeGroups, distanceKm, yearStats, allTags, buildNotes } from './brain.js';
 
 let tlFilter = 'all';
 let tlLimit = 80;
 let myPos = null;
 let reviewYear = new Date().getFullYear();
+let weekFrom = weekStart(ymd());
 let yearList = [];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -60,7 +62,6 @@ export function memoryForm(m) {
     await put(rec);
     return true;
   }, isNew ? null : async () => {
-    if (m.photo) await dropPhoto(m.photo);
     await remove(m.id);
   });
   fillPhotos(s, getPhoto);
@@ -124,6 +125,26 @@ function placesPane() {
   return h;
 }
 
+function weekData() {
+  return weekStats({ start: weekFrom, diary: all('diary'), tlogs: all('tlog'), checks: all('check'), habits: all('habit'), tasks: all('task'), memories: all('memory'), slogs: all('slog'), pages: kit.hooks.ents().filter(e => e.type === 'page') });
+}
+
+function weekPane() {
+  const st = weekData();
+  const thisWeek = weekStart(ymd()) === weekFrom;
+  const cell = (n, l) => '<div class="stat2"><b>' + n + '</b><small>' + l + '</small></div>';
+  const names = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  let h = '<div class="yr"><button data-act="wprev">' + svg('<path d="m15 18-6-6 6-6"/>') + '</button><div><small>' + (thisWeek ? 'This week' : 'Week review') + '</small><b>' + esc(weekTitle(weekFrom)) + '</b></div><button data-act="wnext" ' + (thisWeek ? 'disabled' : '') + '>' + svg('<path d="m9 18 6-6-6-6"/>') + '</button></div>';
+  h += '<div class="wk-days">' + st.days.map((d, i) => '<div class="' + (d.wrote || d.tasks || d.habits ? 'on' : '') + '"><small>' + names[i] + '</small><b>' + Number(d.date.slice(8)) + '</b>' + (d.mood ? MOODS[d.mood - 1] : '\u00B7') + '</div>').join('') + '</div>';
+  h += '<div class="grid2">' + cell(st.tasksDone, 'tasks done') + cell(st.habitCheckins, 'habit check-ins') + cell(st.diaryDays, 'diary days') + cell(st.wordsWritten.toLocaleString(), 'words written') + cell(st.avgMood ? MOODS[Math.max(0, Math.round(st.avgMood) - 1)] + ' ' + st.avgMood : '\u2013', 'average mood') + cell(st.avgEnergy || '\u2013', 'average energy') + cell(st.memories, 'memories') + cell(st.studyMinutes, 'minutes studied') + '</div>';
+  if (st.doneTitles.length) h += '<h4>Finished</h4><div class="card facts">' + st.doneTitles.map(t => '<p>' + esc(t) + '</p>').join('') + '</div>';
+  if (st.habits.length) h += '<h4>Habits</h4><div class="card facts">' + st.habits.map(x => '<p><b>' + esc(x.title) + '</b>, ' + x.count + ' check-in' + (x.count === 1 ? '' : 's') + '</p>').join('') + '</div>';
+  if (st.overdue || st.dueThisWeek) h += '<h4>Still open</h4><div class="card facts"><p>' + st.overdue + ' overdue from before this week</p><p>' + st.dueThisWeek + ' due this week, not done</p>' + st.overdueTitles.map(t => '<p class="meta">' + esc(t) + '</p>').join('') + '</div>';
+  if (st.pagesTouched.length) h += '<h4>Pages worked on (' + st.pagesTouchedCount + ')</h4><div class="card list">' + st.pagesTouched.map(p => '<div class="drow" data-act="tgo" data-type="note" data-id="' + esc(p.id) + '"><div class="tx"><b>' + esc(p.title) + '</b></div></div>').join('') + '</div>';
+  h += '<div class="card"><button class="btn" data-act="wsave">Save this review as a page</button><small class="meta">Creates a page in your Second Brain section with these numbers and links to the pages above. Write your plan for next week at the end.</small></div>';
+  return h;
+}
+
 async function reviewPane() {
   const diary = all('diary');
   const mems = all('memory');
@@ -170,6 +191,7 @@ export function initJournal() {
   registerPane('journal:memories', { render: memoriesPane, add: () => memoryForm(null), after: b => fillPhotos(b, getPhoto) });
   registerPane('journal:timeline', { render: timelinePane, after: b => fillPhotos(b, getPhoto) });
   registerPane('journal:places', { render: placesPane, add: () => memoryForm(null) });
+  registerPane('journal:week', { render: weekPane });
   registerPane('journal:year', { render: reviewPane });
   registerActs({
     medit: el => memoryForm(get(el.dataset.id)),
@@ -188,6 +210,13 @@ export function initJournal() {
     near: async () => {
       try { myPos = await whereAmI(); } catch (e) { kit.hooks.toast(e.message); }
       rerender();
+    },
+    wprev: () => { weekFrom = shiftWeek(weekFrom, -1); rerender(); },
+    wnext: () => { if (weekFrom < weekStart(ymd())) weekFrom = shiftWeek(weekFrom, 1); rerender(); },
+    wsave: async () => {
+      const st = weekData();
+      const id = await kit.hooks.createPage('Week review ' + weekTitle(weekFrom), weekText(st));
+      if (id) { kit.hooks.toast('Saved as a page'); await kit.hooks.openPage(id); }
     },
     yprev: () => { const i = yearList.indexOf(reviewYear); if (i > 0) reviewYear = yearList[i - 1]; rerender(); },
     ynext: () => { const i = yearList.indexOf(reviewYear); if (i >= 0 && i < yearList.length - 1) reviewYear = yearList[i + 1]; rerender(); }

@@ -1,3 +1,5 @@
+import { watchRemovals, takeRemovals, undelete } from './life.js';
+
 export const kit = { hooks: { toast() { }, pages: async () => [], ents: () => [], openPage: async () => { }, setTags: async () => { }, rerender() { }, openNote() { } } };
 
 export const $ = id => document.getElementById(id);
@@ -22,7 +24,15 @@ export function showSheet(title, html, onSave, onDelete, saveLabel) {
   $('lscrim').hidden = false;
   $('lsX').onclick = closeSheet;
   if (onSave) $('lsSave').onclick = async () => { if (await onSave()) closeSheet(); };
-  if (onDelete) $('lsDel').onclick = async () => { await onDelete(); closeSheet(); };
+  if (onDelete) $('lsDel').onclick = async () => {
+    watchRemovals();
+    let gone = [];
+    try { await onDelete(); } finally { gone = takeRemovals(); }
+    closeSheet();
+    if (gone.length) {
+      kit.hooks.toast('Deleted', 6000, { label: 'Undo', fn: async () => { await undelete(gone); kit.hooks.rerender(); } });
+    }
+  };
   const f = s.querySelector('input[type=text]');
   if (f && !f.value && onSave) setTimeout(() => f.focus(), 250);
   return s;
@@ -65,4 +75,25 @@ export function fillPhotos(root, getPhoto) {
     const d = await getPhoto(img.dataset.ph);
     if (d) img.src = d;
   });
+}
+
+export async function shareIcs(name, text) {
+  const file = new File([text], name, { type: 'text/calendar' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: name });
+      return true;
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return true;
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/calendar' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  return true;
 }
