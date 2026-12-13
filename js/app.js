@@ -295,7 +295,7 @@ async function saveNow() {
   if (!S.doc || !S.page) return;
   if (!S.dirty) {
     await store.kvSet('cur', { nb: S.nb, sec: S.sec, page: S.page });
-  noteRecent(id).catch(() => { });
+  noteRecent(S.page).catch(() => { });
     return;
   }
   S.dirty = false;
